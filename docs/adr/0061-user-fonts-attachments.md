@@ -207,41 +207,68 @@ Implemented on branch `p4-03b-user-fonts` in the two slices above, all pushed.
 
 **What changed.** `sha256.ts` gains `sha256HexAsync(bytes)`: Web Crypto's
 `crypto.subtle.digest('SHA-256', …)` when `globalThis.crypto?.subtle` exists,
-the TypeScript `sha256Hex` otherwise. `ProjectStore.writeAttachment`'s content
-check uses it, and so do the four callers that hash bytes on the page just
-before writing them (`addFontFile`, the model import's file pick, the canvas
-picture pick, `storePluginAttachment`). The hash, the file names, the document
-and the archive are unchanged: the two functions give the same hex.
+the TypeScript `sha256Hex` otherwise. The asynchronous callers use it:
 
-**Why.** The TypeScript hash runs at about 75 MB/s and blocks the thread it
-runs on; the native digest is several times faster and runs off the page (in
-Node, off the desktop's main process). Measured in Chrome before the change:
-adding a 10 MB font blocked the page for about 0.3–0.4 s (hashed twice, by the
-font flow and by the store), a 25 MB font about 0.8 s, and opening an
-`.extrudo` file with 100 MB of attachments about 3 s, half of it
-`writeAttachment`'s check.
+- `ProjectStore.writeAttachment`'s content check;
+- the page callers that hash a file before storing it: `addFontFile`, the model
+  import's file pick, the canvas picture pick, `storePluginAttachment`;
+- the hashes of whole `.extrudo` files: the linked file's write-back and
+  conflict check (`linkedSync.ts`), "Load from disk" (`linkedFolder.ts`), the
+  desktop's Save as (`ProjectPage.tsx`) and opening a file (`actions.ts`
+  `openExternalFile`);
+- the plugin store's install and damaged-file check (`plugins.ts`).
 
-**Why the original reason still holds where it did.** `readArchive` is
-synchronous, so it keeps `sha256Hex`, and so does every synchronous caller (the
-import readers in the worker, `stepFile`). Web Crypto is still missing on a
-non-secure origin, so the TypeScript hash stays as the fallback. Hashes of
-other bytes than attachments (installed plugin files, linked files' whole
-`.extrudo` files) are not part of this change.
+Hashes, file names, documents and archives are unchanged: the two functions
+give the same hex.
+
+**This overturns the original reason for the asynchronous writers.** The
+decision above called hashing "a moment's work". At ADR-0066's limits (25 MB a
+file, 100 MB a design) it is not: the TypeScript hash runs at about 75 MB/s and
+holds its thread the whole time. Web Crypto's digest is about four and a half
+times faster: in Chrome, 100 MB takes about 0.30 s instead of 1.35 s. In Chrome
+it still runs on the page's thread (the call returns only when the digest is
+done), so it shortens the pause rather than removing it. In Node, the desktop's
+main process, it copies the bytes on the thread (about 56 ms per 100 MB) and
+hashes off it.
+
+**Where the original reason still holds.** `readArchive` is synchronous, so it
+keeps `sha256Hex`, and so does every synchronous caller (the import readers in
+their workers and in the CLI). Web Crypto is still missing on a non-secure
+origin, so `sha256Hex` stays as the fallback.
 
 **Rules.**
 
 - **Fallback, never a skipped check:** no `crypto.subtle`, or a `digest` that
-  throws or rejects (a view over shared memory, which Web Crypto refuses), runs
-  `sha256Hex`. Bytes that don't hash to their name are refused with the same
-  message, before anything is written.
-- **The bytes hashed are the bytes written:** `writeAttachment` copies the
-  caller's bytes before its first `await` and hashes and writes that copy, so
-  a caller that changes or transfers its buffer meanwhile can't store a file
-  under a name it doesn't hash to. A caller that hashes for its own use (the
-  dedupe against `doc.attachments`) hashes the bytes it then hands to the store,
-  which checks them again.
-- **Same results:** `sha256.test.ts` checks the native path against
-  `sha256Hex` (empty, padding boundaries, megabytes, seeded sizes, a view with
-  a `byteOffset`); `attachment-hash.test.ts` checks the refusals under every
-  Web Crypto mode, the copy, two writes of one attachment at once, and that the
-  store's files and archives are byte-identical with and without Web Crypto.
+  throws or rejects, runs `sha256Hex`. Bytes that don't hash to their name are
+  refused with the same message, before anything is written.
+- **The bytes hashed are the bytes written:** `writeAttachment` (and the plugin
+  store's install) copies the caller's bytes with `new Uint8Array(bytes)` before
+  its first `await`. It hashes, counts against the design's total and writes
+  that copy. `slice()` would share a Node `Buffer`'s memory.
+- **State read after the hash:** a caller that dedupes or links reads the
+  document or the link after its `await`, not before. "Add font…" looks for the
+  same file in the document again after storing the bytes. "Load from disk"
+  hashes before it restores the document, so the link is set right after the
+  restore with no `await` in between.
+- **Tests:** `sha256.test.ts` checks the native path against `sha256Hex` and
+  that its answer is the one used. `attachment-hash.test.ts` checks the
+  refusals under every Web Crypto mode, the copy, the total, and that stored
+  files and archives are byte-identical with and without Web Crypto.
+
+**Measured** (the built app in the installed Chrome, on one machine; the
+page's long tasks summed from the action until it finished; two runs each,
+before and after at comparable load):
+
+| case | before | after |
+|---|---|---|
+| add a 10 MB font | 303 / 379 ms | 84 / 74 ms |
+| add a 25 MB font | 847 / 804 ms | 321 / 198 ms |
+| open an `.extrudo` file with 100 MB of attachments | 2922 / 3040 ms | 1995 / 1895 ms |
+| first save to a linked folder, 100 MB of attachments | 1701 / 1696 ms | 581 / 615 ms |
+| a linked autosave write-back, same design | 1720 / 1640 ms | 584 / 592 ms |
+| the hash alone, 100 MB on the page (Save as and opening a file on the desktop) | 1345 / 1348 ms | 301 / 302 ms |
+
+What is left when opening an `.extrudo` file is mostly `readArchive` (unzip
+and its synchronous hash: its longest task stays about 1.45 s). The desktop's
+Save as and opening a file were not run in the desktop app: the last row is the
+hash they call, run on its own in Chrome.

@@ -1,15 +1,17 @@
 /**
- * SHA-256, the hash attachments are named by (ADR-0061 §1). Content addressing
- * needs a hash wherever bytes are stored or read, including `readArchive`,
- * which is synchronous, so this is the FIPS 180-4 algorithm in TypeScript
- * rather than Web Crypto's `crypto.subtle.digest`: that is only there in
- * secure contexts (no `http://192.168…`), which a browser CAD may well be
- * served from. `sha256.test.ts` checks every result against
- * `crypto.subtle.digest`, so the two must agree.
+ * SHA-256, the hash attachments are named by (ADR-0061 §1), in two forms.
  *
- * Callers that are asynchronous anyway use `sha256HexAsync` (amendment of
- * 2026-12-08): the platform's digest, off the page, where there is one, and
- * this function where there isn't.
+ * `sha256Hex` is the FIPS 180-4 algorithm in TypeScript: synchronous, and there
+ * on every origin (Web Crypto's `crypto.subtle` is only there in secure
+ * contexts, not on `http://192.168…`). The synchronous callers use it:
+ * `readArchive`'s check of each attachment, the import readers in their
+ * workers (the f3d import's `stepFile` in `packages/f3d/src/body-check.ts` and
+ * the body files of `map.ts`; the FreeCAD import's `shapes.ts` and
+ * `meshes.ts`), and the same readers in the CLI.
+ *
+ * `sha256HexAsync` is for callers that are asynchronous anyway (amendment of
+ * 2026-12-08): Web Crypto's digest where there is one, `sha256Hex` where there
+ * isn't. `sha256.test.ts` checks that both give the same hex.
  */
 
 /** The first 32 bits of the fractional parts of the cube roots of the first 64 primes. */
@@ -30,9 +32,11 @@ export const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 const rotr = (word: number, bits: number) => ((word >>> bits) | (word << (32 - bits))) >>> 0;
 
 /**
- * The SHA-256 of `bytes`, in lower case hex. Pure and synchronous: a font is
- * a few megabytes at most, and this runs where Web Crypto isn't there
- * (`readArchive`) or would make the archive reader async.
+ * The SHA-256 of `bytes`, in lower case hex. Pure and synchronous, at about
+ * 75 MB/s: a 25 MB file (ADR-0066's limit for one file) holds its thread for
+ * about a third of a second, a design's 100 MB for over a second. It runs where
+ * Web Crypto isn't there and where a caller must stay synchronous
+ * (`readArchive`).
  */
 export function sha256Hex(bytes: Uint8Array): string {
   const bitLength = bytes.length * 8;
@@ -91,16 +95,20 @@ export function sha256Hex(bytes: Uint8Array): string {
 }
 
 /**
- * The same hex as `sha256Hex`, from Web Crypto's native, asynchronous digest
- * where `crypto.subtle` exists (ADR-0061, amendment of 2026-12-08), so the page
- * isn't blocked for a few hundred milliseconds per 10 MB. Where it doesn't (a
- * non-secure origin such as `http://192.168…`, some workers) or `digest`
- * refuses the bytes (a view over shared memory, say), the TypeScript hash runs
- * instead: there is always an answer, never a skipped check.
+ * The same hex as `sha256Hex`, from Web Crypto's digest where `crypto.subtle`
+ * exists (ADR-0061, amendment of 2026-12-08). That is about four times faster
+ * on the page (Chrome still runs it on the page's thread) and, in Node (the
+ * desktop's main process), runs off the thread after copying the bytes.
+ * Where there is no `crypto.subtle` (a non-secure origin such as
+ * `http://192.168…`) or `digest` throws or rejects, `sha256Hex` runs instead:
+ * there is always an answer, never a skipped check. (A view over shared memory
+ * is one thing Web Crypto refuses; no caller passes one, so that case is a
+ * guard only.)
  *
- * The digest copies the bytes when it is called, so a caller that changes them
- * during the await changes what it writes, not what was hashed: hash the bytes
- * you will write (as `writeAttachment` does, with its own copy).
+ * The digest copies the bytes when it is called. The fallback after a
+ * rejected digest hashes the bytes as they are after that await, so a caller
+ * whose bytes could change meanwhile must pass its own copy: `writeAttachment`
+ * does, and writes that same copy.
  */
 export async function sha256HexAsync(bytes: Uint8Array): Promise<string> {
   const subtle = globalThis.crypto?.subtle;
@@ -113,7 +121,7 @@ export async function sha256HexAsync(bytes: Uint8Array): Promise<string> {
       for (const byte of digest) out += byte.toString(16).padStart(2, '0');
       return out;
     } catch {
-      // Refused (shared memory, an engine without SHA-256): the hash below.
+      // Refused: the TypeScript hash below.
     }
   }
   return sha256Hex(bytes);
