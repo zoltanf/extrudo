@@ -11,9 +11,19 @@ allowBuilds:
   electron-winstaller: false
 overrides:
   # electron-builder 26 (packaging only, nothing of it ships) still asks for
-  # minimatch 10 and 9, which GHSA-g3hv-75wg-m249 covers; 11.0.1 is the first
-  # fixed release. Both parents only use `new Minimatch`, `.set`, `.negate`,
-  # `.match` and `minimatch(path, pattern, { matchBase })`, which 11 keeps. Drop
-  # these when electron-builder's own ranges allow 11.
-  app-builder-lib>minimatch: ^11.0.1
-  '@electron/universal>minimatch': ^11.0.1
+  # minimatch 10 and 9, which GHSA-g3hv-75wg-m249 covers; 11.0.10 is the first
+  # release that also has GHSA-3924-r96c-gp9w. Both parents only use
+  # `new Minimatch`, `.set`, `.negate`, `.match` and
+  # `minimatch(path, pattern, { matchBase })`, which 11 keeps. Drop these when
+  # electron-builder's own ranges allow 11.0.10.
+  app-builder-lib>minimatch: ^11.0.10
+  '@electron/universal>minimatch': ^11.0.10
+  # app-builder-lib 26 asks for tar 7, which GHSA-p96f-8xj2-g85p,
+  # GHSA-rgjp-p5j7-w36x, GHSA-jmj2-9c5q-vw73, GHSA-3wwj-8j6r-q339,
+  # GHSA-4pf9-5fpx-xmr6, GHSA-72fp-85cc-g945, GHSA-6wwr-g865-f46r,
+  # GHSA-98v3-7xjr-fg83, GHSA-25mm-r35j-6hgm and GHSA-ph3c-p786-j4rp cover;
+  # 8.0.0 is the first fixed release. It only calls
+  # `await create({ file, portable, cwd, prefix }, [dir])` and
+  # `await extract({ file, cwd, strip })` (cwd made first), which 8 keeps as
+  # promise commands. Drop this when electron-builder's own range allows 8.
+  app-builder-lib>tar: ^8.0.0
