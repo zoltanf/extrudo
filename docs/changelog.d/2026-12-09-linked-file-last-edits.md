@@ -1,0 +1,1 @@
+- 2026-12-09 · **Linked files always get your last edits**: an edit saved, or a design closed, while its linked file was being written is now written to the file too, instead of waiting for the next save.

@@ -360,3 +360,47 @@ same.
   `ProjectStore.link` only where there is none.
 - Adopting a link also hides "Save to Linked Folder", as linking does.
 
+## Amendment, 2026-12-09: one owner of the linked file
+
+A read of the write-back found five races. Each is shown by a test in
+`apps/web/src/project/linkedRaces.test.ts` that fails on the code before this
+amendment:
+
+- (a) a save or a close that came while a write ran joined it and was not
+  written, so the file could miss the last edits until the next save or open;
+- (b) a Save As… during a running write had the old write's link land after
+  it, so the project went back to writing the old file;
+- (c) two "Save to Linked Folder" runs at once could record their links in
+  the other order than their writes, so a later save said "changed on disk";
+- (d) a write-back during "Load from disk" (the restore's own save among them)
+  ran against the old link and said "changed on disk" a second time;
+- (e) a second open of an external file while the first was still importing
+  imported a copy.
+
+**Decision.**
+
+- **One thing at a time.** `createLinkSync` queues its writes, its check,
+  `link(file)` and the new `exclusive(fn)`. Each starts when the one before it
+  has finished, its link included. `adopt`, "Load from disk" and Overwrite's
+  link change run through `exclusive`.
+- **A save during a write is owed one trailing write.** However many saves
+  come while something runs, there is one more write after it. It goes through
+  the throttle like any save, counted from the end of the write that ran.
+- **A close is never held by the throttle.** A close (`flush`) during a write
+  queues one write right after it and resolves when that is written. Later
+  closes join it.
+- **No write without a change.** A write clears what is owed just before it
+  builds its archive, so a save that came before that adds no second write. It
+  also cancels the throttle's waiting write, which would only write the same
+  state again.
+- **Every write checks the file first**, trailing writes included, against the
+  link as it is when the write starts.
+- **No new toast.** A second "Save to Linked Folder" for the file already
+  linked is skipped, without a message.
+- **Opens join.** `openExternalFile` joins an open of the same path that is
+  still on its way.
+
+**Rejected.** A per-write version counter checked when the link is recorded.
+It would still let two writes reach the file in either order; one queue makes
+the file and the link agree by construction.
+
