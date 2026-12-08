@@ -19,7 +19,7 @@
  * is written as usual.
  */
 import { FILE_EXTENSION } from '@extrudo/core';
-import { type LinkedFile, sha256Hex } from '@extrudo/storage';
+import { type LinkedFile, sha256HexAsync } from '@extrudo/storage';
 import { safeFileName } from '../platform/files';
 
 /** How long a linked file waits between writes; the last save in a burst gets through. */
@@ -121,8 +121,14 @@ export function createLinkSync(ctx: LinkContext): LinkSync {
   const writeFile = async (file: string): Promise<LinkOutcome> => {
     try {
       const bytes = await ctx.archive();
+      // The hash starts before the write and is awaited after it: the digest
+      // takes the bytes as they are handed to the write. In Chrome it runs on
+      // the page's thread (faster than the TypeScript hash, not in parallel);
+      // in Node, the desktop's main process, it runs off the thread while the
+      // write proceeds (ADR-0061, amendment of 2026-12-08).
+      const hashing = sha256HexAsync(bytes);
       const modified = await ctx.write(file, bytes);
-      await ctx.saveLink({ file, modified, sha256: sha256Hex(bytes) });
+      await ctx.saveLink({ file, modified, sha256: await hashing });
       lastWrite = now();
       return { kind: 'written', file, modified };
     } catch (error) {
@@ -196,7 +202,7 @@ export function createLinkSync(ctx: LinkContext): LinkSync {
 /** Whether the file still holds the bytes the link last wrote or read. */
 async function sameBytes(link: LinkedFile, read: LinkContext['read']): Promise<boolean> {
   if (!link.sha256 || !read) return false;
-  return sha256Hex(await read(link.file)) === link.sha256;
+  return (await sha256HexAsync(await read(link.file))) === link.sha256;
 }
 
 function messageOf(error: unknown): string {

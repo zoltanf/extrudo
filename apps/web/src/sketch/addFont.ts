@@ -18,7 +18,7 @@ import {
   mediaTypeOf,
   newId,
 } from '@extrudo/core';
-import { type ProjectStore, sha256Hex } from '@extrudo/storage';
+import { type ProjectStore, sha256HexAsync } from '@extrudo/storage';
 import type { FileAccess } from '../platform';
 import { textModule } from './fonts';
 
@@ -58,7 +58,6 @@ export interface FontPicker {
 export async function addFontFile(deps: AddFontDeps): Promise<string | undefined> {
   const file = await deps.files.pick(FONT_ACCEPT);
   if (!file) return undefined;
-  const doc = deps.store.getState().doc;
   // The extension gives the media type (P4-06 §0). WOFF2 is the one case named
   // on its own: it is a font the shaper can't read (ADR-0061 §1), and the
   // user is told what to do about it.
@@ -84,18 +83,26 @@ export async function addFontFile(deps: AddFontDeps): Promise<string | undefined
     return undefined;
   }
 
-  const sha256 = sha256Hex(bytes);
-  const stored = Object.entries(doc.attachments ?? {}).find(([, a]) => a.sha256 === sha256);
-  if (stored) return `attachment:${stored[0]}`;
+  const sha256 = await sha256HexAsync(bytes);
+  // The document as it is now, after the awaits, not as it was at the pick.
+  const known = () =>
+    Object.entries(deps.store.getState().doc.attachments ?? {}).find(
+      ([, a]) => a.sha256 === sha256,
+    )?.[0];
+  const stored = known();
+  if (stored) return `attachment:${stored}`;
 
   const id = newId<AttachmentId>();
   try {
     // The bytes before the document that names them (ADR-0061 §2).
-    await deps.projects.writeAttachment(doc.id, sha256, bytes);
+    await deps.projects.writeAttachment(deps.store.getState().doc.id, sha256, bytes);
   } catch (error) {
     deps.notify('error', error instanceof Error ? error.message : String(error));
     return undefined;
   }
+  // The same file added again while this one was written: one record, theirs.
+  const added = known();
+  if (added) return `attachment:${added}`;
   deps.store.getState().dispatch(
     addAttachment({
       id,

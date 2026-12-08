@@ -19,7 +19,7 @@
 import { compareSemver, PLUGIN_ID } from '@extrudo/core';
 import type { FileStore } from './files';
 import { type PluginFile, readPluginFile } from './plugin-file';
-import { sha256Hex } from './sha256';
+import { sha256HexAsync } from './sha256';
 
 /** What the store keeps about an installed plugin. */
 export interface InstalledPlugin {
@@ -133,7 +133,7 @@ export function createPluginStore(
   const bytesOf = async (id: string): Promise<Uint8Array> => {
     const plugin = await find(id);
     const bytes = await files.read(pluginPath(id));
-    if (!bytes || sha256Hex(bytes) !== plugin.sha256) {
+    if (!bytes || (await sha256HexAsync(bytes)) !== plugin.sha256) {
       throw new PluginStoreError(
         `The plugin ${plugin.name} ${plugin.version} is damaged: install it again.`,
       );
@@ -145,8 +145,13 @@ export function createPluginStore(
     list: async () => (await load()).plugins.map((plugin) => ({ ...plugin })),
     install: (bytes) =>
       serial(async () => {
-        const file = readPluginFile(bytes);
+        // Our own copy, taken when this queued task starts (not at the call)
+        // and before its first await: from here the bytes read, hashed and
+        // written are the same, whatever the caller does with its buffer.
+        const own = new Uint8Array(bytes);
+        const file = readPluginFile(own);
         const { id, name, version } = file.manifest;
+        const sha256 = await sha256HexAsync(own);
         const data = await load();
         const old = data.plugins.find((p) => p.id === id);
         if (old) {
@@ -168,9 +173,9 @@ export function createPluginStore(
           version,
           enabled: old?.enabled ?? true,
           installedAt: now().toISOString(),
-          sha256: sha256Hex(bytes),
+          sha256,
         };
-        await files.write(pluginPath(id), bytes);
+        await files.write(pluginPath(id), own);
         await save({
           next: data.next + 1,
           plugins: old

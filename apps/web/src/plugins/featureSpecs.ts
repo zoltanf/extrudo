@@ -32,7 +32,7 @@ import {
   type UnitKind,
 } from '@extrudo/core';
 import type { ProjectStore } from '@extrudo/storage';
-import { type InstalledPlugin, type PluginFile, sha256Hex } from '@extrudo/storage';
+import { type InstalledPlugin, type PluginFile, sha256HexAsync } from '@extrudo/storage';
 import { ICON_NAMES, type IconName } from '../design-system';
 import {
   commandId,
@@ -142,7 +142,7 @@ export async function storePluginAttachment(deps: {
   projects: Pick<ProjectStore, 'writeAttachment'>;
 }): Promise<PendingPlugin> {
   const { plugin, bytes, doc } = deps;
-  const sha256 = sha256Hex(bytes);
+  const sha256 = await sha256HexAsync(bytes);
   const stored = Object.entries(doc.attachments ?? {}).find(
     ([, a]) => a.mediaType === PLUGIN_MEDIA_TYPE && a.sha256 === sha256,
   );

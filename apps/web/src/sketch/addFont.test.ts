@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { createDocument, createDocumentStore, type DocumentStore } from '@extrudo/core';
 import { memoryProjectStore, type ProjectStore, sha256Hex } from '@extrudo/storage';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { addFontFile } from './addFont';
 
 /** A real font file, so the parser's verdict is the one a user would get. */
@@ -100,6 +100,49 @@ describe('adding a font', () => {
     expect(h.store.getState().doc.attachments?.[(first ?? '').slice(11) as never]?.fileName).toBe(
       'fredoka-semibold.ttf',
     );
+  });
+
+  it('keeps one record when the same file is added twice at once', async () => {
+    const h = await setup();
+    h.picked(font('fredoka-semibold.ttf', FONT_BYTES));
+    const [first, second] = await Promise.all([h.add(), h.add()]);
+
+    expect(second).toBe(first);
+    expect(Object.keys(h.store.getState().doc.attachments ?? {})).toHaveLength(1);
+    expect(h.told).toEqual([]);
+  });
+
+  it('finds the record the other add made while its own bytes were written', async () => {
+    // Each write waits until the test lets it finish, so the order is forced:
+    // both adds hash and look before either has a record (the first look finds
+    // nothing), then the first finishes and adds its record, then the second.
+    const projects = memoryProjectStore();
+    const store = createDocumentStore(createDocument());
+    await projects.save(store.getState().doc);
+    const gates: (() => void)[] = [];
+    const gated: ProjectStore = {
+      ...projects,
+      writeAttachment: async (...args) => {
+        await new Promise<void>((resolve) => gates.push(resolve));
+        return projects.writeAttachment(...args);
+      },
+    };
+    const deps = {
+      projects: gated,
+      store,
+      files: { pick: async () => font('fredoka-semibold.ttf', FONT_BYTES) },
+      notify: () => {},
+    };
+    const first = addFontFile(deps);
+    const second = addFontFile(deps);
+    await vi.waitFor(() => expect(gates).toHaveLength(2));
+    gates[0]?.();
+    const firstId = await first;
+    expect(Object.keys(store.getState().doc.attachments ?? {})).toHaveLength(1);
+    gates[1]?.();
+    // Only the look after the write can see the first add's record.
+    expect(await second).toBe(firstId);
+    expect(Object.keys(store.getState().doc.attachments ?? {})).toHaveLength(1);
   });
 
   it('refuses a file that is not a font, and stores nothing', async () => {

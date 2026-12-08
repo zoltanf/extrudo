@@ -50,7 +50,7 @@ export {
   memoryProjectStore,
   type ProjectStoreOptions,
 } from './project-store';
-export { SHA256_PATTERN, sha256Hex } from './sha256';
+export { SHA256_PATTERN, sha256Hex, sha256HexAsync } from './sha256';
 export {
   ArchiveError,
   type ArchiveErrorCode,

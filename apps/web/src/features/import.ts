@@ -44,7 +44,7 @@ import {
   newId,
   nextFeatureName,
 } from '@extrudo/core';
-import { type ProjectStore, sha256Hex } from '@extrudo/storage';
+import { type ProjectStore, sha256HexAsync } from '@extrudo/storage';
 import { createStore } from 'zustand/vanilla';
 import { withActiveComponent } from '../components/active';
 import type { FileAccess } from '../platform';
@@ -164,8 +164,8 @@ export async function pickImportFile(deps: {
     return undefined;
   }
   const bytes = new Uint8Array(await file.arrayBuffer());
+  const sha256 = await sha256HexAsync(bytes);
   const doc = deps.store.getState().doc;
-  const sha256 = sha256Hex(bytes);
   // The same file twice is one attachment (the bytes are content-addressed).
   const stored = Object.entries(doc.attachments ?? {}).find(([, a]) => a.sha256 === sha256);
   const convertedNotice = () => {

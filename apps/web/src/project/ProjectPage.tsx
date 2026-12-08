@@ -8,7 +8,7 @@ import {
   type ModelStore,
 } from '@extrudo/core';
 import type { BodyMesh } from '@extrudo/kernel';
-import { type ProjectId, sha256Hex } from '@extrudo/storage';
+import { type ProjectId, sha256HexAsync } from '@extrudo/storage';
 import { useEffect, useMemo, useState } from 'react';
 import { startLongTaskObserver } from '../debug/longTasks';
 import { Button, LogoMark, useToasts } from '../design-system';
@@ -214,7 +214,7 @@ function ProjectEditor({
             const link = {
               file: result.path,
               modified: result.modified,
-              sha256: sha256Hex(new Uint8Array(await bytes.arrayBuffer())),
+              sha256: await sha256HexAsync(new Uint8Array(await bytes.arrayBuffer())),
               external: true as const,
             };
             // Through the open project where there is one, or the file isn't

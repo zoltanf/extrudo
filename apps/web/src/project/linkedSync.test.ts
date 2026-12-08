@@ -1,5 +1,5 @@
 import { type LinkedFile, sha256Hex } from '@extrudo/storage';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   createLinkSync,
   LINK_THROTTLE_MS,
@@ -155,7 +155,10 @@ describe('linkedSync (P4-09, ADR-0065 §3)', () => {
 
     // The design moved on while the write waited; it carries that state.
     t.advance(2_000);
+    const told = t.reported.length;
     await t.fire();
+    // The write records its hash off the event loop (in Node): wait for its outcome.
+    await vi.waitFor(() => expect(t.reported.slice(told)).toMatchObject([{ kind: 'written' }]));
     expect(t.writes).toHaveLength(2);
     expect(t.writes[1]?.bytes).toEqual(new Uint8Array([5]));
     expect(t.archives).toHaveLength(2);
@@ -188,6 +191,8 @@ describe('linkedSync (P4-09, ADR-0065 §3)', () => {
     t.onDiskValue = 42;
     t.diskBytes = new Uint8Array([7]);
     await t.fire();
+    // The check hashes the file on disk off the event loop (in Node): wait for its outcome.
+    await vi.waitFor(() => expect(t.reported).toHaveLength(1));
     expect(t.writes).toHaveLength(1);
     expect(t.reported).toEqual([{ kind: 'conflict', file: 'Bracket.extrudo', onDisk: 42 }]);
   });

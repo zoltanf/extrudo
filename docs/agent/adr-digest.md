@@ -1372,6 +1372,24 @@ preflight before an import or copy writes files; ADR-0066 raises the limits to
 version separately, counting a hash once and using at least the bytes' actual
 size: valid history can retain more than 100 MB across different states.
 `writeAttachment` also refuses bytes that do not match their hash.
+**Amendment of 2026-12-08:** asynchronous callers hash with
+`sha256HexAsync` (Web Crypto's digest where `crypto.subtle` exists, else
+`sha256Hex`; a `digest` that throws or rejects falls back, never skips the
+check): `writeAttachment`, the page's file picks (font, model, picture, plugin
+attachment), linked files' write-back, conflict check and "Load from disk", the
+desktop's Save as and opening a file, and the plugin store. Synchronous ones
+keep `sha256Hex`: `readArchive`, the import readers in their workers and the
+CLI (the f3d import's `stepFile` in `packages/f3d/src/body-check.ts`, `map.ts`,
+the FreeCAD import's `shapes.ts` and `meshes.ts`). `writeAttachment` copies
+the caller's bytes with `new Uint8Array(bytes)` (never `slice()`, which shares
+a Node `Buffer`'s memory) before its first `await`, and the plugin store's
+install does so when its queued task starts. Both hash, count and write that
+copy. "Add font…" reads the document after the hash and looks again after the
+write. The model import and the canvas picture read it after the hash only.
+`storePluginAttachment` uses the document its caller passes in. A lost race
+there gives a second record for the same stored file. "Load from disk" hashes
+before its restore. In Chrome the digest still runs on the page's thread, only
+about four times faster.
 On the app side `fontBytes` reads `attachment:<id>` through a project-scoped
 resolver that `ProjectPage` sets (`useFontAttachments`, the cache follows the
 project), so the UI thread and the `Recomputer` need no other change; both Font

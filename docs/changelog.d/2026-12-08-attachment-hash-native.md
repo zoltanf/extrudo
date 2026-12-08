@@ -1,0 +1,1 @@
+- 2026-12-08 · **Shorter pauses with big files**: adding a large font, picture or model, opening an `.extrudo` file that carries big files and saving a design to a linked folder now freeze the app for less time (saving 100 MB of files to a linked folder: about 0.6 s instead of 1.7 s; adding a 10 MB font: under 0.1 s instead of about 0.3 s).

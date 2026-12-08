@@ -16,7 +16,7 @@ import {
   type LinkedFile,
   type ProjectStore,
   readArchive,
-  sha256Hex,
+  sha256HexAsync,
 } from '@extrudo/storage';
 import type { ToastOptions } from '../design-system';
 import type { ExternalFiles, FolderLink, LinkedFolders } from '../platform';
@@ -206,6 +206,10 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
     conflict = undefined;
     try {
       const { bytes, modified } = await readFile(current.file);
+      // Hashed before the restore, so the link follows the restore with no
+      // await in between: autosave saves the restored design a moment later,
+      // and its write-back must find the link already on the loaded file.
+      const fileHash = await sha256HexAsync(bytes);
       const archive = readArchive(bytes);
       // The bytes before the document that names them (ADR-0061 §2), so
       // their total is checked first.
@@ -223,7 +227,7 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       link = {
         file: current.file,
         modified,
-        sha256: sha256Hex(bytes),
+        sha256: fileHash,
         ...(link?.external ? { external: true as const } : {}),
       };
       await ctx.projects.link(id, link);
