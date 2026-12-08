@@ -199,8 +199,13 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
     return outcome;
   }
 
-  /** Puts the file's document into the design, one undo step (ADR-0065 §3). */
-  const loadFromDisk = async (): Promise<void> => {
+  /**
+   * Puts the file's document into the design, one undo step (ADR-0065 §3).
+   * Exclusive: a write-back that comes meanwhile (the restore's own save among
+   * them) waits until the link is on the loaded file (amendment of 2026-12-09).
+   */
+  const loadFromDisk = (): Promise<void> => sync.exclusive(loadNow);
+  const loadNow = async (): Promise<void> => {
     const current = conflict;
     if (!current || !applies()) return;
     conflict = undefined;
@@ -244,12 +249,14 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
     conflict = undefined;
     // The file as it is on disk is what we take over, so the write doesn't see
     // its own change as someone else's.
-    link = {
-      file: current.file,
-      modified: current.onDisk,
-      ...(link?.external ? { external: true as const } : {}),
-    };
-    await ctx.projects.link(id, link);
+    await sync.exclusive(async () => {
+      link = {
+        file: current.file,
+        modified: current.onDisk,
+        ...(link?.external ? { external: true as const } : {}),
+      };
+      await ctx.projects.link(id, link);
+    });
     await sync.flush();
   };
 
@@ -273,11 +280,15 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
     },
     async adopt(next) {
       await ready;
-      link = next;
-      // What was said about the old file no longer applies to the new one.
-      conflict = undefined;
-      lastError = undefined;
-      await ctx.projects.link(id, next);
+      // After a write to the old file that is on its way, whose link would
+      // otherwise land after this one (amendment of 2026-12-09).
+      await sync.exclusive(async () => {
+        link = next;
+        // What was said about the old file no longer applies to the new one.
+        conflict = undefined;
+        lastError = undefined;
+        await ctx.projects.link(id, next);
+      });
     },
     async linkNow() {
       const file = linkedName(ctx.store.getState().doc.name);

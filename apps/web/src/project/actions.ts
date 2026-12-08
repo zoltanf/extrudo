@@ -817,10 +817,20 @@ export async function exportProject(platform: Platform, id: ProjectId, name: str
  * (ADR-0065 §3), then opened; an `.extrudo.gz` is imported but not linked.
  * Leaves the notices for the project's page, the way `importProject` does.
  */
-export async function openExternalFile(
-  platform: Platform,
-  file: OpenedFile,
-): Promise<ProjectSummary> {
+export function openExternalFile(platform: Platform, file: OpenedFile): Promise<ProjectSummary> {
+  // A second open of a file whose first open is still importing joins it: the
+  // project isn't linked until the import is done, so it would import a copy.
+  const running = opening.get(file.path);
+  if (running) return running;
+  const open = openNow(platform, file).finally(() => opening.delete(file.path));
+  opening.set(file.path, open);
+  return open;
+}
+
+/** The external opens on their way, by path. */
+const opening = new Map<string, Promise<ProjectSummary>>();
+
+async function openNow(platform: Platform, file: OpenedFile): Promise<ProjectSummary> {
   // A gzipped file (`.extrudo.gz`, from a GitHub issue) comes in as a copy, the
   // way Import… brings it: linking it would write a plain zip back into a `.gz`.
   const gzipped = /\.gz$/i.test(file.path);
