@@ -202,3 +202,46 @@ Implemented on branch `p4-03b-user-fonts` in the two slices above, all pushed.
 - Other attachment kinds (canvas images and imported STEP/mesh files of P4-06
   reuse §1 and §2 with new media types); a design-wide "Fonts" list in the
   browser with remove; system fonts as a source.
+
+## Amendment, 2026-12-08: the platform's SHA-256 where a caller is asynchronous
+
+**What changed.** `sha256.ts` gains `sha256HexAsync(bytes)`: Web Crypto's
+`crypto.subtle.digest('SHA-256', …)` when `globalThis.crypto?.subtle` exists,
+the TypeScript `sha256Hex` otherwise. `ProjectStore.writeAttachment`'s content
+check uses it, and so do the four callers that hash bytes on the page just
+before writing them (`addFontFile`, the model import's file pick, the canvas
+picture pick, `storePluginAttachment`). The hash, the file names, the document
+and the archive are unchanged: the two functions give the same hex.
+
+**Why.** The TypeScript hash runs at about 75 MB/s and blocks the thread it
+runs on; the native digest is several times faster and runs off the page (in
+Node, off the desktop's main process). Measured in Chrome before the change:
+adding a 10 MB font blocked the page for about 0.3–0.4 s (hashed twice, by the
+font flow and by the store), a 25 MB font about 0.8 s, and opening an
+`.extrudo` file with 100 MB of attachments about 3 s, half of it
+`writeAttachment`'s check.
+
+**Why the original reason still holds where it did.** `readArchive` is
+synchronous, so it keeps `sha256Hex`, and so does every synchronous caller (the
+import readers in the worker, `stepFile`). Web Crypto is still missing on a
+non-secure origin, so the TypeScript hash stays as the fallback. Hashes of
+other bytes than attachments (installed plugin files, linked files' whole
+`.extrudo` files) are not part of this change.
+
+**Rules.**
+
+- **Fallback, never a skipped check:** no `crypto.subtle`, or a `digest` that
+  throws or rejects (a view over shared memory, which Web Crypto refuses), runs
+  `sha256Hex`. Bytes that don't hash to their name are refused with the same
+  message, before anything is written.
+- **The bytes hashed are the bytes written:** `writeAttachment` copies the
+  caller's bytes before its first `await` and hashes and writes that copy, so
+  a caller that changes or transfers its buffer meanwhile can't store a file
+  under a name it doesn't hash to. A caller that hashes for its own use (the
+  dedupe against `doc.attachments`) hashes the bytes it then hands to the store,
+  which checks them again.
+- **Same results:** `sha256.test.ts` checks the native path against
+  `sha256Hex` (empty, padding boundaries, megabytes, seeded sizes, a view with
+  a `byteOffset`); `attachment-hash.test.ts` checks the refusals under every
+  Web Crypto mode, the copy, two writes of one attachment at once, and that the
+  store's files and archives are byte-identical with and without Web Crypto.

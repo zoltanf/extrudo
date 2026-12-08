@@ -1371,7 +1371,7 @@ preflight before an import or copy writes files; ADR-0066 raises the limits to
 25 MB a file, 100 MB a design). Preflight checks the document and each saved
 version separately, counting a hash once and using at least the bytes' actual
 size: valid history can retain more than 100 MB across different states.
-`writeAttachment` also refuses bytes that do not match their hash.
+`writeAttachment` also refuses bytes that do not match their hash. **Amendment of 2026-12-08:** asynchronous callers hash with `sha256HexAsync` (Web Crypto's digest where `crypto.subtle` exists, else `sha256Hex`; a `digest` that throws or rejects falls back, never skips the check); synchronous ones (`readArchive`, worker readers, `stepFile`) keep `sha256Hex`. `writeAttachment` copies the caller's bytes before its first `await` and hashes and writes that copy; both functions must give the same hex (`sha256.test.ts`, `attachment-hash.test.ts`).
 On the app side `fontBytes` reads `attachment:<id>` through a project-scoped
 resolver that `ProjectPage` sets (`useFontAttachments`, the cache follows the
 project), so the UI thread and the `Recomputer` need no other change; both Font
