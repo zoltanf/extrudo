@@ -102,6 +102,16 @@ describe('adding a font', () => {
     );
   });
 
+  it('keeps one record when the same file is added twice at once', async () => {
+    const h = await setup();
+    h.picked(font('fredoka-semibold.ttf', FONT_BYTES));
+    const [first, second] = await Promise.all([h.add(), h.add()]);
+
+    expect(second).toBe(first);
+    expect(Object.keys(h.store.getState().doc.attachments ?? {})).toHaveLength(1);
+    expect(h.told).toEqual([]);
+  });
+
   it('refuses a file that is not a font, and stores nothing', async () => {
     const h = await setup();
     h.picked(font('notes.ttf', new TextEncoder().encode('hello world')));
