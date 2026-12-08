@@ -206,8 +206,9 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
     conflict = undefined;
     try {
       const { bytes, modified } = await readFile(current.file);
-      // Hashed before the restore: the link must follow it with no await in
-      // between, or the save the restore starts finds "a change on disk".
+      // Hashed before the restore, so the link follows the restore with no
+      // await in between: autosave saves the restored design a moment later,
+      // and its write-back must find the link already on the loaded file.
       const fileHash = await sha256HexAsync(bytes);
       const archive = readArchive(bytes);
       // The bytes before the document that names them (ADR-0061 §2), so
