@@ -75,8 +75,23 @@ describe('sha256HexAsync (ADR-0061, amendment of 2026-12-08)', () => {
       const bytes = seeded(length, i + 1);
       expect(await sha256HexAsync(bytes), `${length} bytes`).toBe(sha256Hex(bytes));
     }
-    // Every one of them went through Web Crypto, not the fallback.
+    // Every one of them went through Web Crypto and its answer resolved (a
+    // rejected digest would have fallen back to the same hex unseen).
     expect(digest).toHaveBeenCalledTimes(lengths.length);
+    for (const result of digest.mock.results) {
+      expect(result.type).toBe('return');
+      await expect(result.value).resolves.toBeInstanceOf(ArrayBuffer);
+    }
+  });
+
+  it('returns what the native digest answers', async () => {
+    // A digest that answers 00 01 02 … 1f: that, spelled in hex, is what comes out.
+    const answer = Uint8Array.from({ length: 32 }, (_, i) => i);
+    const digest = vi.spyOn(crypto.subtle, 'digest').mockResolvedValue(answer.buffer);
+    expect(await sha256HexAsync(new Uint8Array([1, 2, 3]))).toBe(
+      '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f',
+    );
+    expect(digest).toHaveBeenCalledOnce();
   });
 
   it('hashes only the bytes of a view that starts inside a larger buffer', async () => {
@@ -111,9 +126,13 @@ describe('sha256HexAsync (ADR-0061, amendment of 2026-12-08)', () => {
     }
   });
 
-  it('hashes a view over shared memory, which Web Crypto refuses', async () => {
+  it('hashes a view over shared memory, which Web Crypto refuses, with the TypeScript hash', async () => {
+    const digest = vi.spyOn(crypto.subtle, 'digest');
     const shared = new Uint8Array(new SharedArrayBuffer(300));
     shared.set(seeded(300, 5));
     expect(await sha256HexAsync(shared)).toBe(sha256Hex(shared.slice()));
+    // Web Crypto was asked and refused, so the answer is the fallback's.
+    expect(digest).toHaveBeenCalledOnce();
+    await expect(digest.mock.results[0]?.value).rejects.toThrow(TypeError);
   });
 });

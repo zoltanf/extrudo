@@ -55,6 +55,13 @@ const CRYPTO_MODES = {
 
 const dirs: string[] = [];
 
+/** Bytes that differ from each other (a file of zeros would hash like any other). */
+function seeded(length: number): Uint8Array {
+  const bytes = new Uint8Array(length);
+  for (let i = 0; i < length; i++) bytes[i] = (i * 2654435761) >>> 24;
+  return bytes;
+}
+
 /** The same bytes (Vitest's deep equality walks a large array element by element). */
 const same = (a: Uint8Array | undefined, b: Uint8Array | undefined) =>
   !!a &&
@@ -115,11 +122,8 @@ describe.each(Object.keys(CRYPTO_MODES) as (keyof typeof CRYPTO_MODES)[])(
       // Refused before anything was written.
       expect(files.paths()).toEqual([`projects/${doc.id}/document.json`]);
 
-      const digest = mode === 'native' ? vi.spyOn(crypto.subtle, 'digest') : undefined;
       await store.writeAttachment(doc.id, name, FONT);
       expect(same(await store.readAttachment(doc.id, name), FONT)).toBe(true);
-      // Native means native: the store's check went through Web Crypto.
-      if (digest) expect(digest).toHaveBeenCalledOnce();
     });
 
     it('works in the Node store too (the desktop’s main process)', async () => {
@@ -132,13 +136,62 @@ describe.each(Object.keys(CRYPTO_MODES) as (keyof typeof CRYPTO_MODES)[])(
       await expect(store.writeAttachment(doc.id, sha256Hex(FONT), STL)).rejects.toThrow(
         `These bytes are not the file ${sha256Hex(FONT)}: they hash to ${sha256Hex(STL)}.`,
       );
+      // Refused before anything was written.
+      expect(await readdir(join(dir, 'projects', doc.id))).toEqual(['document.json']);
       await store.writeAttachment(doc.id, sha256Hex(STL), STL);
       expect(same(await store.readAttachment(doc.id, sha256Hex(STL)), STL)).toBe(true);
     });
   },
 );
 
+describe('the store checks with the native answer', () => {
+  it('refuses with the hash Web Crypto gave', async () => {
+    const { store, files } = memoryStore();
+    const doc = createDocument({ name: 'Plate' });
+    await store.save(doc);
+    const answer = new Uint8Array(32).fill(0xab);
+    const digest = vi.spyOn(crypto.subtle, 'digest').mockResolvedValue(answer.buffer);
+    await expect(store.writeAttachment(doc.id, sha256Hex(FONT), FONT)).rejects.toThrow(
+      `These bytes are not the file ${sha256Hex(FONT)}: they hash to ${'ab'.repeat(32)}.`,
+    );
+    expect(digest).toHaveBeenCalledOnce();
+    expect(files.paths()).toEqual([`projects/${doc.id}/document.json`]);
+  });
+});
+
 describe('the bytes hashed are the bytes written', () => {
+  it('copies a Node Buffer, whose slice would share its memory', async () => {
+    const { store } = memoryStore();
+    const doc = createDocument({ name: 'Plate' });
+    await store.save(doc);
+    const bytes = Buffer.from(FONT);
+    const name = sha256Hex(FONT);
+    const writing = store.writeAttachment(doc.id, name, bytes);
+    bytes.fill(0);
+    await writing;
+    expect(same(await store.readAttachment(doc.id, name), FONT)).toBe(true);
+  });
+
+  it('counts the bytes written in the design total, whatever the caller does meanwhile', async () => {
+    const { store, files } = memoryStore();
+    const doc = createDocument({ name: 'Plate' });
+    // Eleven 9 MB files the stored document records: a twelfth doesn't fit in 100 MB.
+    const heavy = Object.fromEntries(
+      Array.from({ length: 11 }, (_, i) => [
+        `f${i}` as AttachmentId,
+        font(new Uint8Array(9 * 1024 * 1024), i.toString(16).padStart(64, '0')),
+      ]),
+    );
+    await store.save({ ...doc, attachments: heavy });
+    const bytes = seeded(9 * 1024 * 1024);
+    const name = sha256Hex(bytes);
+    const writing = store.writeAttachment(doc.id, name, bytes);
+    // Handed on while the store awaits its digest: the caller's view is empty now.
+    structuredClone(bytes.buffer, { transfer: [bytes.buffer] });
+    await expect(writing).rejects.toThrow('they may be at most 100 MB');
+    expect(files.paths()).toEqual([`projects/${doc.id}/document.json`]);
+  });
+
   it('keeps the file right when the caller changes its buffer during the write', async () => {
     const { store } = memoryStore();
     const doc = createDocument({ name: 'Plate' });
@@ -166,7 +219,7 @@ describe('the bytes hashed are the bytes written', () => {
     expect(same(await store.readAttachment(doc.id, name), STL)).toBe(true);
   });
 
-  it('ends with one correct file after two writes of the same attachment at once', async () => {
+  it('stores the same bytes in one file when one attachment is written twice at once', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'extrudo-hash-'));
     dirs.push(dir);
     const stores: ProjectStore[] = [memoryStore().store, createNodeProjectStore(dir)];

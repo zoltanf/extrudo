@@ -309,17 +309,18 @@ export function createProjectStore(options: ProjectStoreOptions): ProjectStore {
         `This file is ${megabytes(bytes.length)}; one file may be at most ${megabytes(MAX_ATTACHMENT_BYTES)}.`,
       );
     }
-    // Our own copy, taken before the first await: the bytes hashed are the
-    // bytes written, whatever the caller does with its buffer meanwhile
-    // (changes it, transfers it to a worker).
-    const own = bytes.slice();
+    // Our own copy, taken before the first await: the bytes hashed, counted
+    // and written are the same, whatever the caller does with its buffer
+    // meanwhile (changes it, transfers it to a worker). `new Uint8Array(view)`
+    // always copies (a Node `Buffer`'s `slice` would share its memory).
+    const own = new Uint8Array(bytes);
     const digest = await sha256HexAsync(own);
     if (digest !== sha256) {
       throw new Error(`These bytes are not the file ${sha256}: they hash to ${digest}.`);
     }
     const sizes = await storedAttachmentSizes(id);
     const total =
-      bytes.length +
+      own.length +
       [...sizes].reduce((sum, [hash, size]) => (hash === sha256 ? sum : sum + size), 0);
     assertAttachmentTotal(total);
     await files.write(attachmentPath(id, sha256), own);
