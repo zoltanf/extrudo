@@ -57,10 +57,17 @@ const dirs: string[] = [];
 
 /** The same bytes (Vitest's deep equality walks a large array element by element). */
 const same = (a: Uint8Array | undefined, b: Uint8Array | undefined) =>
-  !!a && !!b && Buffer.from(a.buffer, a.byteOffset, a.length).equals(Buffer.from(b.buffer, b.byteOffset, b.length));
+  !!a &&
+  !!b &&
+  Buffer.from(a.buffer, a.byteOffset, a.length).equals(
+    Buffer.from(b.buffer, b.byteOffset, b.length),
+  );
 
 /** Two stores' files: the same paths, each with the same bytes. */
-function sameFiles(a: Record<string, Uint8Array | undefined>, b: Record<string, Uint8Array | undefined>) {
+function sameFiles(
+  a: Record<string, Uint8Array | undefined>,
+  b: Record<string, Uint8Array | undefined>,
+) {
   expect(Object.keys(a).sort()).toEqual(Object.keys(b).sort());
   for (const path of Object.keys(a)) expect(same(a[path], b[path]), path).toBe(true);
 }
@@ -115,7 +122,7 @@ describe.each(Object.keys(CRYPTO_MODES) as (keyof typeof CRYPTO_MODES)[])(
       if (digest) expect(digest).toHaveBeenCalledOnce();
     });
 
-    it('works in the Node store too (the desktop's main process)', async () => {
+    it('works in the Node store too (the desktop’s main process)', async () => {
       const dir = await mkdtemp(join(tmpdir(), 'extrudo-hash-'));
       dirs.push(dir);
       const store = createNodeProjectStore(dir);
@@ -173,9 +180,9 @@ describe('the bytes hashed are the bytes written', () => {
       ]);
       expect(same(await store.readAttachment(doc.id, name), FONT)).toBe(true);
     }
-    expect(await readdir(join(dir, 'projects', (await stores[1]?.list())?.[0]?.id ?? '', 'attachments'))).toEqual([
-      sha256Hex(FONT),
-    ]);
+    expect(
+      await readdir(join(dir, 'projects', (await stores[1]?.list())?.[0]?.id ?? '', 'attachments')),
+    ).toEqual([sha256Hex(FONT)]);
   });
 });
 
@@ -218,9 +225,7 @@ describe('the same files and archives as the TypeScript hash alone', () => {
       // Opened again in a fresh store: the import path writes every attachment once more.
       const fresh = memoryStore();
       await fresh.store.importFile(new Blob([archive]));
-      const reopened = new Uint8Array(
-        await (await fresh.store.exportFile(doc.id)).arrayBuffer(),
-      );
+      const reopened = new Uint8Array(await (await fresh.store.exportFile(doc.id)).arrayBuffer());
       const stored = async (f: typeof files) =>
         Object.fromEntries(await Promise.all(f.paths().map(async (p) => [p, await f.read(p)])));
       return {
