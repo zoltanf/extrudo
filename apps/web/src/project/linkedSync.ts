@@ -121,8 +121,11 @@ export function createLinkSync(ctx: LinkContext): LinkSync {
   const writeFile = async (file: string): Promise<LinkOutcome> => {
     try {
       const bytes = await ctx.archive();
-      // Hashed off the page while the file is written: the digest takes the
-      // bytes as they are handed to the write (ADR-0061, amendment of 2026-12-08).
+      // The hash starts before the write and is awaited after it: the digest
+      // takes the bytes as they are handed to the write. In Chrome it runs on
+      // the page's thread (faster than the TypeScript hash, not in parallel);
+      // in Node, the desktop's main process, it runs off the thread while the
+      // write proceeds (ADR-0061, amendment of 2026-12-08).
       const hashing = sha256HexAsync(bytes);
       const modified = await ctx.write(file, bytes);
       await ctx.saveLink({ file, modified, sha256: await hashing });

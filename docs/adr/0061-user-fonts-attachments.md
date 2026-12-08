@@ -241,15 +241,25 @@ origin, so `sha256Hex` stays as the fallback.
 - **Fallback, never a skipped check:** no `crypto.subtle`, or a `digest` that
   throws or rejects, runs `sha256Hex`. Bytes that don't hash to their name are
   refused with the same message, before anything is written.
-- **The bytes hashed are the bytes written:** `writeAttachment` (and the plugin
-  store's install) copies the caller's bytes with `new Uint8Array(bytes)` before
-  its first `await`. It hashes, counts against the design's total and writes
-  that copy. `slice()` would share a Node `Buffer`'s memory.
-- **State read after the hash:** a caller that dedupes or links reads the
-  document or the link after its `await`, not before. "Add font…" looks for the
-  same file in the document again after storing the bytes. "Load from disk"
-  hashes before it restores the document, so the link is set right after the
-  restore with no `await` in between.
+- **The bytes hashed are the bytes written:** `writeAttachment` copies the
+  caller's bytes with `new Uint8Array(bytes)` when it is called, before its
+  first `await`, and hashes, counts against the design's total and writes that
+  copy. The plugin store's install does the same when its queued task starts
+  (installs run one at a time), before that task's first `await`, not at the
+  call. `slice()` would share a Node `Buffer`'s memory.
+- **Where state is read relative to the hash:**
+  - "Add font…" reads the document after the hash and looks for the same file
+    again after storing the bytes. Two adds of one file end with one record.
+  - The model import and the canvas picture read the document after the hash,
+    but don't look again after the write.
+  - `storePluginAttachment` dedupes against the document its caller passes in,
+    which was read before the hash.
+  - In both of those, a lost race gives a second record naming the same hash,
+    so the bytes are still stored once. An overlap needs two picks or plugin
+    additions of the same file at the same moment.
+  - "Load from disk" hashes before it restores the document, so the link is set
+    right after the restore with no `await` in between, before autosave's
+    write-back of the restored design.
 - **Tests:** `sha256.test.ts` checks the native path against `sha256Hex` and
   that its answer is the one used. `attachment-hash.test.ts` checks the
   refusals under every Web Crypto mode, the copy, the total, and that stored

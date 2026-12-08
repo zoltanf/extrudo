@@ -145,8 +145,9 @@ export function createPluginStore(
     list: async () => (await load()).plugins.map((plugin) => ({ ...plugin })),
     install: (bytes) =>
       serial(async () => {
-        // Our own copy: the bytes read, hashed and written are the same,
-        // whatever the caller does with its buffer during the awaits.
+        // Our own copy, taken when this queued task starts (not at the call)
+        // and before its first await: from here the bytes read, hashed and
+        // written are the same, whatever the caller does with its buffer.
         const own = new Uint8Array(bytes);
         const file = readPluginFile(own);
         const { id, name, version } = file.manifest;
