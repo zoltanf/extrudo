@@ -6,6 +6,10 @@
  * secure contexts (no `http://192.168…`), which a browser CAD may well be
  * served from. `sha256.test.ts` checks every result against
  * `crypto.subtle.digest`, so the two must agree.
+ *
+ * Callers that are asynchronous anyway use `sha256HexAsync` (amendment of
+ * 2026-12-08): the platform's digest, off the page, where there is one, and
+ * this function where there isn't.
  */
 
 /** The first 32 bits of the fractional parts of the cube roots of the first 64 primes. */
@@ -84,4 +88,33 @@ export function sha256Hex(bytes: Uint8Array): string {
   let out = '';
   for (const word of h) out += word.toString(16).padStart(8, '0');
   return out;
+}
+
+/**
+ * The same hex as `sha256Hex`, from Web Crypto's native, asynchronous digest
+ * where `crypto.subtle` exists (ADR-0061, amendment of 2026-12-08), so the page
+ * isn't blocked for a few hundred milliseconds per 10 MB. Where it doesn't (a
+ * non-secure origin such as `http://192.168…`, some workers) or `digest`
+ * refuses the bytes (a view over shared memory, say), the TypeScript hash runs
+ * instead: there is always an answer, never a skipped check.
+ *
+ * The digest copies the bytes when it is called, so a caller that changes them
+ * during the await changes what it writes, not what was hashed: hash the bytes
+ * you will write (as `writeAttachment` does, with its own copy).
+ */
+export async function sha256HexAsync(bytes: Uint8Array): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle) {
+    try {
+      const digest = new Uint8Array(
+        await subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>),
+      );
+      let out = '';
+      for (const byte of digest) out += byte.toString(16).padStart(2, '0');
+      return out;
+    } catch {
+      // Refused (shared memory, an engine without SHA-256): the hash below.
+    }
+  }
+  return sha256Hex(bytes);
 }

@@ -18,7 +18,7 @@ import { gunzipSync, gzipSync } from 'fflate';
 import { attachmentNotices, readArchive, writeArchive } from './archive';
 import { type FileStore, memoryFiles } from './files';
 import { memoryIndex, type ProjectIndex } from './idb';
-import { SHA256_PATTERN, sha256Hex } from './sha256';
+import { SHA256_PATTERN, sha256HexAsync } from './sha256';
 import {
   ArchiveError,
   type LinkedFile,
@@ -309,7 +309,11 @@ export function createProjectStore(options: ProjectStoreOptions): ProjectStore {
         `This file is ${megabytes(bytes.length)}; one file may be at most ${megabytes(MAX_ATTACHMENT_BYTES)}.`,
       );
     }
-    const digest = sha256Hex(bytes);
+    // Our own copy, taken before the first await: the bytes hashed are the
+    // bytes written, whatever the caller does with its buffer meanwhile
+    // (changes it, transfers it to a worker).
+    const own = bytes.slice();
+    const digest = await sha256HexAsync(own);
     if (digest !== sha256) {
       throw new Error(`These bytes are not the file ${sha256}: they hash to ${digest}.`);
     }
@@ -318,7 +322,7 @@ export function createProjectStore(options: ProjectStoreOptions): ProjectStore {
       bytes.length +
       [...sizes].reduce((sum, [hash, size]) => (hash === sha256 ? sum : sum + size), 0);
     assertAttachmentTotal(total);
-    await files.write(attachmentPath(id, sha256), bytes);
+    await files.write(attachmentPath(id, sha256), own);
   };
 
   const readAttachment = (id: ProjectId, sha256: string) =>

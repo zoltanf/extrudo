@@ -44,7 +44,7 @@ import {
   type Vec3,
   worldToSketch,
 } from '@extrudo/core';
-import { type ProjectStore, sha256Hex } from '@extrudo/storage';
+import { type ProjectStore, sha256HexAsync } from '@extrudo/storage';
 import { type KeyboardEvent, useEffect, useState } from 'react';
 import { useStore } from 'zustand';
 import { createStore } from 'zustand/vanilla';
@@ -117,8 +117,8 @@ export async function pickCanvasFile(deps: {
     return undefined;
   }
   const bytes = new Uint8Array(await file.arrayBuffer());
+  const sha256 = await sha256HexAsync(bytes);
   const doc = deps.store.getState().doc;
-  const sha256 = sha256Hex(bytes);
   // The same picture twice is one attachment (the bytes are content-addressed).
   const stored = Object.entries(doc.attachments ?? {}).find(([, a]) => a.sha256 === sha256);
   const id = (stored?.[0] as AttachmentId | undefined) ?? newId<AttachmentId>();

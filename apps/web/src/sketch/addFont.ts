@@ -18,7 +18,7 @@ import {
   mediaTypeOf,
   newId,
 } from '@extrudo/core';
-import { type ProjectStore, sha256Hex } from '@extrudo/storage';
+import { type ProjectStore, sha256HexAsync } from '@extrudo/storage';
 import type { FileAccess } from '../platform';
 import { textModule } from './fonts';
 
@@ -84,7 +84,7 @@ export async function addFontFile(deps: AddFontDeps): Promise<string | undefined
     return undefined;
   }
 
-  const sha256 = sha256Hex(bytes);
+  const sha256 = await sha256HexAsync(bytes);
   const stored = Object.entries(doc.attachments ?? {}).find(([, a]) => a.sha256 === sha256);
   if (stored) return `attachment:${stored[0]}`;
 
