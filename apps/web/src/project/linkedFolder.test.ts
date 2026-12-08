@@ -175,8 +175,14 @@ describe('a linked project (P4-09, ADR-0065 §3)', () => {
     await t.project.afterSave();
     const action = t.notifications.at(-1)?.options?.actions?.[0];
     expect(action?.label).toBe('Load from disk');
+    const told = t.notifications.length;
     action?.run();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Loading hashes the file off the thread first: wait for it to finish.
+    await vi.waitFor(() => expect(t.notifications.at(-1)?.tone).toBe('success'));
+    // Only the success: the save the restore starts finds no "change on disk".
+    expect(t.notifications.slice(told).map((n) => n.text)).toEqual([
+      'Loaded Bracket.extrudo from the linked folder.',
+    ]);
     expect(t.restored).toHaveLength(1);
     expect(t.restored[0]?.label).toBe('Bracket.extrudo');
     // The file's own document, under this project's ID.
@@ -447,8 +453,8 @@ describe('an external-linked project (P6-01 slice 2, finding 3)', () => {
     const actions = toast?.options?.actions ?? [];
     expect(actions.map((a) => a.label)).toEqual(['Load from disk', 'Overwrite']);
     actions[0]?.run();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(t.restored).toHaveLength(1);
+    // Loading hashes the file off the thread first: wait for the restore.
+    await vi.waitFor(() => expect(t.restored).toHaveLength(1));
     expect(t.restored[0]?.doc).toMatchObject({ name: 'From disk' });
   });
 });
