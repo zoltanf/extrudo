@@ -6,7 +6,7 @@ import {
   type ParameterId,
 } from '../packages/core/src/index';
 import { readArchive, writeArchive } from '../packages/storage/src/archive';
-import { fileAction, hasFileAction, saveStatus } from './helpers';
+import { fileAction, hasFileAction, parametersDialog, pickTool, saveStatus } from './helpers';
 
 // P4-09, ADR-0065 §3: a folder on disk, linked through the File System Access
 // API. Only Chromium has it, and headless Chromium's real picker needs a
@@ -241,7 +241,7 @@ test('a file that changed on disk is a conflict, and Overwrite wins', async ({ p
   await expect.poll(() => nameIn(page, 'Bracket.extrudo')).toBe('Mine');
 });
 
-test('Load from disk takes the file as it is: nothing is written back until the next edit', async ({
+test("Load from disk takes the file's design and name, writes nothing back, and writes the next edit", async ({
   page,
 }) => {
   // Two throttle waits and a write.
@@ -253,9 +253,21 @@ test('Load from disk takes the file as it is: nothing is written back until the 
   await fileAction(page, 'Save to Linked Folder');
   await expect.poll(() => linkedFiles(page)).toEqual(['Bracket.extrudo']);
 
-  // Someone else writes the file, as a synced folder would.
+  // Someone else writes the file, as a synced folder would: another name and a parameter.
   await page.waitForTimeout(100);
-  const theirs = writeArchive(createDocument({ name: 'Theirs' }));
+  const theirs = writeArchive(
+    applyCommand(
+      createDocument({ name: 'Theirs' }),
+      addParameter({
+        parameter: {
+          id: 'wall' as ParameterId,
+          name: 'wall',
+          expression: '2.4 mm',
+          unit: 'length',
+        },
+      }),
+    ).doc,
+  );
   await putLinked(page, 'Bracket.extrudo', theirs);
 
   await rename(page, 'Mine');
@@ -264,6 +276,12 @@ test('Load from disk takes the file as it is: nothing is written back until the 
   await conflict.getByRole('button', { name: 'Load from disk' }).click();
   await expect(page.getByText('Loaded Bracket.extrudo from the linked folder.')).toBeVisible();
   await expect(saveStatus(page)).toHaveText('Saved');
+  // The design is the file's: its name and its parameter.
+  await expect(page.getByRole('button', { name: 'Project name: Theirs. Rename' })).toBeVisible();
+  await pickTool(page, 'Parameters');
+  await expect(parametersDialog(page).locator('[data-parameter-row="wall"]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(parametersDialog(page)).toBeHidden();
 
   // Past the throttle: a write the load owed would have come by now.
   await page.waitForTimeout(12_000);
@@ -271,9 +289,11 @@ test('Load from disk takes the file as it is: nothing is written back until the 
     true,
   );
 
-  // An edit after the load is written.
+  // An edit after the load is written, with the file's parameter.
   await rename(page, 'Edited');
   await expect.poll(() => nameIn(page, 'Bracket.extrudo'), { timeout: 20_000 }).toBe('Edited');
+  const written = readArchive(await readLinked(page, 'Bracket.extrudo')).doc;
+  expect(written.parameters.map((p) => p.name)).toEqual(['wall']);
 });
 
 test('a folder that needs permission again says so, and Reconnect grants it', async ({ page }) => {
