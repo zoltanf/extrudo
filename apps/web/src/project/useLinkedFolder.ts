@@ -6,7 +6,7 @@
  */
 import type { DocumentStore, ExtrudoDocument } from '@extrudo/core';
 import type { LinkedFile, ProjectId } from '@extrudo/storage';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ToastOptions } from '../design-system';
 import type { Platform } from '../platform';
 import type { Autosaver } from './autosave';
@@ -85,15 +85,37 @@ export function useLinkedFolder(props: LinkedFolderProps): LinkedFolderHandle {
   // A last write when the project closes (ADR-0065 §3): the design may have
   // moved since the last autosave, or the trailing write may still be waiting.
   // And a check when it opens: the file may have changed since (issue #155).
+  //
+  // The close belongs to a mount that has ended. React's StrictMode
+  // (development builds) runs this cleanup and then this effect again at
+  // once, with the same project, on a component's first mount: the close
+  // waits a microtask, and that run takes it back, so the project the page
+  // goes on using is never closed and its open check runs once (amendment of
+  // 2026-12-09: development builds). A real unmount, or a new project, has no such
+  // run after it: the close goes ahead, a microtask later. `close()` itself
+  // stays final.
+  const mount = useRef<{ project: LinkedProject; closing?: { cancelled: boolean } }>(undefined);
   useEffect(() => {
     if (!project || !autosave) return;
-    void project.opened();
+    const last = mount.current;
+    if (last?.project === project && last.closing) {
+      // StrictMode's second run: the same project, still open.
+      last.closing.cancelled = true;
+    } else {
+      void project.opened();
+    }
+    const current: { project: LinkedProject; closing?: { cancelled: boolean } } = { project };
+    mount.current = current;
     const unsubscribe = autosave.subscribe((state, previous) => {
       if (state.status === 'saved' && previous.status !== 'saved') void project.afterSave();
     });
     return () => {
       unsubscribe();
-      void project.close();
+      const closing = { cancelled: false };
+      current.closing = closing;
+      queueMicrotask(() => {
+        if (!closing.cancelled) void project.close();
+      });
     };
   }, [project, autosave]);
 

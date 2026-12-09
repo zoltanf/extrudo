@@ -1693,6 +1693,15 @@ even one whose write-back went to the old file or met a change there) →
 throttle. Never compare with whatever is stored when `adopt` runs, never take
 `exported` after the dialog, and never clear the sync's owed state instead
 (the edit would miss the new file).
+**Same amendment, development builds:** `useLinkedFolder`'s effect cleanup
+unsubscribes at once and **closes the linked project a microtask later**;
+StrictMode's immediate second run with the same project cancels that close
+and skips `opened()` (a ref keeps the mount's project and its pending close).
+Never call `close()` synchronously in that cleanup, never call `opened()` again
+for the same project, and never make `close()` reversible. The app's page was
+never affected (its autosaver arrives through state after the first mount);
+`useLinkedFolder.test.tsx` mounts the hook both ways, with and without
+StrictMode.
 **Amendment (2026-12-09, the index entry, and a design opened again):**
 **every read-and-put of one design's index entry runs under
 `extrudo:entry:<id>`** (`withEntry` in `project-store.ts`, through the store's

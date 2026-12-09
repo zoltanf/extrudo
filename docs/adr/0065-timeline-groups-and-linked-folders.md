@@ -619,7 +619,8 @@ it relies on the load's own save reaching the sync before the load ends
   before this amendment, nothing may be written, and the file keeps the
   design without the restore's change until the next edit.
 - (Save As… while a write to the old file is owed wrote the new file once
-  more: covered by the amendment "Save As… with a write owed".)
+  more: covered by the amendment "Save As… with a write owed, and the linked
+  project in development builds".)
 
 ## Amendment, 2026-12-09: the index entry, and a design opened again
 
@@ -780,11 +781,14 @@ design shut until a reload (only its linked-file work waits with no bound).
   newest version already held it), and the file is as it was: the load only
   read it, and the new page's writes wait for the load and then find the
   change.
-- In development builds React's StrictMode runs `useLinkedFolder`'s cleanup
-  once on the memoized linked project, so `close()` runs on a project the page
-  keeps (as before this amendment); its close work registers like any other.
+- (StrictMode closing the linked project a page keeps in development builds:
+  the app's page was not affected, and the hook no longer depends on that;
+  see the amendment "Save As… with a write owed, and the linked project in
+  development builds".)
 
-## Amendment, 2026-12-09: Save As… with a write owed
+## Amendment, 2026-12-09: Save As… with a write owed, and the linked project in development builds
+
+### Save As… with a write owed
 
 Desktop Save As… flushes autosave, exports the stored design, writes it to the
 path the user picked and links the design to it (`adopt`). What was owed to
@@ -797,6 +801,8 @@ and then owed to nobody: the new file lacked it until the next edit. The tests
 in `apps/web/src/project/linkedRaces.test.ts` (section "Save As… with a write
 owed") fail on the code before this amendment, except those titled "keeps what
 main does".
+
+**Decision.**
 
 - **The new file holds the design Save As… exported.** Save As… runs in
   `saveProjectAs` (`actions.ts`; `ProjectPage` only says the outcome), which
@@ -840,3 +846,44 @@ file (the same reason the Load from disk amendment rejected it).
   stores no design and writes nothing: Save As…'s flush takes a pending one
   before the export, and a later one is kept in the browser and reaches the
   file with the next write.
+
+### The linked project in development builds
+
+The previous amendment said that in development builds React's StrictMode
+runs `useLinkedFolder`'s cleanup on the memoized linked project, so the page
+keeps a closed project, whose saves, conflict buttons and close write do
+nothing. For the hook on its own that is true: given an autosaver at its first
+mount, StrictMode's extra cleanup and effect run (on a first mount only)
+closed the project and the page went on with it. The tests in
+`apps/web/src/project/useLinkedFolder.test.tsx` (the cases "mounted
+StrictMode, the autosaver at the first mount") fail on the code before this
+amendment. The app's page was not affected, and never was: `ProjectEditor`
+makes its autosaver in an effect and keeps it in state (`useAutosave`, since
+P0-08), so the hook's first mount, the one StrictMode doubles, has no
+autosaver and no linked project; the project is made on the next render, an
+update, which StrictMode does not double (the cases "as the page composes it"
+pass on the code before this amendment too). So no dev build lost a write.
+
+**Decision.** The close belongs to a mount that has ended, so the hook is
+right whatever its caller does. The cleanup unsubscribes at once and closes
+the project a microtask later; StrictMode's second run of the effect comes at
+once, in the same commit, with the same project, and takes that close back,
+and does not run the open check again. A real unmount, or a new project, has
+no such run after it, and the close goes ahead. `close()` is unchanged and
+final: after it, saves are inert. The double mount registers no closing work
+(`linkedClosing`) and makes no second check, toast or write. The close reads
+autosave's status a microtask later than before: by then `closeAutosaver`'s
+flush has started its save ("saving"), so a design that was not saved still
+counts as unsaved, and a saved one as saved.
+
+**Rejected.** Making the project inside the effect that closes it (state, not
+`useMemo`), as `useAutosave` does: with an autosaver at the first mount, the
+first project would run its open check and its close (its check can toast
+after the close, its close registers work the second project's link read waits
+for), so the double mount would still check twice and wait. Removing
+`<StrictMode>`, or making `close()` reversible.
+
+**Not covered.** Fast Refresh (a source edit in a dev server) runs every
+effect again and makes a new project: the replaced project is closed as on a
+real unmount, and the new one checks the file again.
+
