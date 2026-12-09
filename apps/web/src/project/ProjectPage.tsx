@@ -65,8 +65,9 @@ export function ProjectPage({ id, platform }: { id: string; platform: Platform }
     (async () => {
       const projectId = id as ProjectId;
       // A project that was just closed may still be saving, and writing its
-      // linked file (ADR-0065, amendment of 2026-12-09: opened again).
-      await settledForOpen(projectId);
+      // linked file (ADR-0065, amendment of 2026-12-09: opened again). A page
+      // that went away meanwhile overtakes nothing.
+      await settledForOpen(projectId, () => !cancelled);
       const [doc, summary] = await Promise.all([
         loadProject(platform, projectId),
         platform.projects.get(projectId),

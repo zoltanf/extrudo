@@ -1,13 +1,15 @@
 /**
  * Linked-file work a closed page left running, by design (ADR-0065,
- * amendment of 2026-12-09: opened again). A linked design's close writes its file once
- * more, after whatever of it still runs (a write, a Load from disk), and the
- * page does not wait for it. A design opened again meanwhile would read the
- * stored design and the link before that work recorded its own: then its next
- * save says "changed on disk" for its own file, or (a load) it holds the old
- * design with the link on the loaded file, and writes that design over it.
- * So a design opens only once the linked work of its closed pages has ended,
- * the way `allSaved` waits for closing autosavers. Another design, the home
+ * amendment of 2026-12-09: opened again). A linked design's close writes its
+ * file once more, after whatever of it still runs (a write, a Load from
+ * disk), and the page does not wait for it. A design opened again meanwhile
+ * would read the stored design and the link before that work recorded its
+ * own: then its next save says "changed on disk" for its own file, or (a load)
+ * it holds the old design with the link on the loaded file, and writes that
+ * design over it. So a design opens only once the linked work of its closed
+ * pages has ended (at most `LINKED_CLOSE_WAIT_MS`), the way `allSaved` waits
+ * for closing autosavers, and its own linked-file work starts only once that
+ * work has ended, with no bound (`linkedEnded`). Another design, the home
  * screen and a design that is not linked don't wait.
  */
 import type { ProjectId } from '@extrudo/storage';
@@ -17,8 +19,11 @@ import { allSaved } from './autosave';
  * How long a design waits to open for linked work of its closed page that
  * hasn't ended: a write hung on a network drive must not keep the design shut
  * for good. As long as the throttle (the longest the app already lets a write
- * wait), and well beyond a normal write. After it the design opens, and that
- * work, marked overtaken, records nothing a load would: see `overtaken`.
+ * wait), and well beyond a normal write. After it the design opens and that
+ * work is overtaken: a Load from disk still running stores and records
+ * nothing more; a close write or a Save to Linked Folder still writes and
+ * records its link when it lands, and the new page's linked-file work waits
+ * for it (`linkedEnded`), then checks the file as usual.
  */
 export const LINKED_CLOSE_WAIT_MS = 10_000;
 
@@ -53,15 +58,31 @@ export function closingLinked(id: ProjectId, done: Promise<unknown>): { overtake
   return { overtaken: () => entry.overtaken };
 }
 
-/** Whether linked work of a closed page of `id` is still running (overtaken or not). */
+/** For tests: whether linked work of a closed page of `id` is still running (overtaken or not). */
 export const linkedClosing = (id: ProjectId): boolean => (closing.get(id)?.size ?? 0) > 0;
 
 /**
- * Resolves once the linked work of `id`'s closed pages has ended, or after
- * `LINKED_CLOSE_WAIT_MS`; then whatever of it still runs is overtaken, and
- * nothing waits for it again. At once when there is none.
+ * Settles when every piece of linked work of `id`'s closed pages registered so
+ * far has ended, overtaken or not, with no bound; `undefined` when there is
+ * none. A linked project's sync starts no turn before it (`LinkContext.after`).
  */
-export async function linkedSettled(id: ProjectId): Promise<void> {
+export function linkedEnded(id: ProjectId): Promise<void> | undefined {
+  const entries = [...(closing.get(id) ?? [])];
+  if (entries.length === 0) return undefined;
+  return Promise.all(entries.map((entry) => entry.done.catch(() => {}))).then(() => {});
+}
+
+/**
+ * Resolves once the linked work of `id`'s closed pages has ended, or after
+ * `LINKED_CLOSE_WAIT_MS`. Then, if `goesOn()` still says the caller reads the
+ * design (its page is still there), whatever of that work still runs is
+ * overtaken, and no open waits for it again; a caller that went away
+ * overtakes nothing. At once when there is none.
+ */
+export async function linkedSettled(
+  id: ProjectId,
+  goesOn: () => boolean = () => true,
+): Promise<void> {
   const entries = [...(closing.get(id) ?? [])].filter((entry) => !entry.overtaken);
   if (entries.length === 0) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -71,14 +92,18 @@ export async function linkedSettled(id: ProjectId): Promise<void> {
   });
   const settled = await Promise.race([ended, late]);
   clearTimeout(timer);
-  if (!settled) for (const entry of entries) entry.overtaken = true;
+  if (!settled && goesOn()) for (const entry of entries) entry.overtaken = true;
 }
 
 /**
  * What a design waits for before it reads anything to open (`ProjectPage`):
  * closing autosavers (`allSaved`), then its own closed pages' linked work.
+ * `goesOn` says whether the page is still there to read (see `linkedSettled`).
  */
-export async function settledForOpen(id: ProjectId): Promise<void> {
+export async function settledForOpen(
+  id: ProjectId,
+  goesOn: () => boolean = () => true,
+): Promise<void> {
   await allSaved();
-  await linkedSettled(id);
+  await linkedSettled(id, goesOn);
 }

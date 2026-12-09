@@ -23,7 +23,7 @@ import type { ToastOptions } from '../design-system';
 import type { ExternalFiles, FolderLink, LinkedFolders } from '../platform';
 import { describeError } from './actions';
 import type { Autosaver } from './autosave';
-import { closingLinked, linkedSettled } from './linkedClosing';
+import { closingLinked, linkedEnded, linkedSettled } from './linkedClosing';
 import {
   createLinkSync,
   type LinkContext,
@@ -152,7 +152,7 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
    * 2026-12-09: opened again), so it is the link that work recorded; the
    * page waits for the same before it reads the design (`settledForOpen`).
    */
-  const ready: Promise<void> = linkedSettled(id)
+  const ready: Promise<void> = linkedSettled(id, () => !closed)
     .then(() => ctx.projects.get(id))
     .then((summary) => {
       link ??= summary?.linked;
@@ -210,6 +210,10 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
     report: say,
     holds: () =>
       loaded !== undefined && loaded.link === link && loaded.doc === ctx.autosave.lastStored(),
+    // Linked work of this design's closed pages, overtaken at the open or not:
+    // no write, check, link change or load here starts before it has ended
+    // (amendment of 2026-12-09: opened again).
+    after: linkedEnded(id),
     now: ctx.now,
     timer: ctx.timer,
   } satisfies LinkContext);

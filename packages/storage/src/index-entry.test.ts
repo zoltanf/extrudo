@@ -10,7 +10,12 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createDocument, type DocumentId, type ExtrudoDocument } from '@extrudo/core';
+import {
+  createDocument,
+  type DocumentId,
+  type ExtrudoDocument,
+  type ParameterId,
+} from '@extrudo/core';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { webLock } from './browser';
@@ -43,12 +48,14 @@ function held() {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
 
 /**
- * The index under the store, with a hold: `holdNextRead()` makes the next
- * `get` read the entry, then wait until the test lets it go. Puts and
- * deletes can be made to fail.
+ * The index under the store, with a hold: `holdNextRead(skip)` makes a later
+ * `get` (the next one, or `skip` later) read the entry, then wait until the
+ * test lets it go. Puts and deletes can be made to fail.
  */
 function heldIndex(base: ProjectIndex) {
   let hold: ReturnType<typeof held> | undefined;
+  /** Reads to let through before the held one. */
+  let skipping = 0;
   let reached: (() => void) | undefined;
   const fails = {
     put: 0,
@@ -61,6 +68,10 @@ function heldIndex(base: ProjectIndex) {
     all: () => base.all(),
     get: async (id) => {
       const entry = await base.get(id);
+      if (hold && skipping > 0) {
+        skipping--;
+        return entry;
+      }
       const gate = hold;
       hold = undefined;
       if (gate) {
@@ -89,8 +100,39 @@ function heldIndex(base: ProjectIndex) {
     index,
     fails,
     puts: () => puts,
-    /** Holds the next read of an entry; resolves `read` once that read is made. */
-    holdNextRead() {
+    /** Holds the next read of an entry (after `skip` others); `read` resolves once it is made. */
+    holdNextRead(skip = 0) {
+      const gate = held();
+      hold = gate;
+      skipping = skip;
+      const read = new Promise<void>((resolve) => {
+        reached = resolve;
+      });
+      return { read, release: gate.release };
+    },
+  };
+}
+
+/** The files under the store, with a hold on the next read of a document (`holdNextDocumentRead`). */
+function heldFiles(base: FileStore) {
+  let hold: ReturnType<typeof held> | undefined;
+  let reached: (() => void) | undefined;
+  const files: FileStore = {
+    ...base,
+    read: async (path) => {
+      const bytes = await base.read(path);
+      const gate = path.endsWith('/document.json') ? hold : undefined;
+      if (gate) {
+        hold = undefined;
+        reached?.();
+        await gate.promise;
+      }
+      return bytes;
+    },
+  };
+  return {
+    files,
+    holdNextDocumentRead() {
       const gate = held();
       hold = gate;
       const read = new Promise<void>((resolve) => {
@@ -128,10 +170,11 @@ async function makeStore(kind: Kind) {
     files = nodeFiles(dir);
   }
   const h = heldIndex(index);
-  const store = createProjectStore({ index: h.index, files, now, ...(lock && { lock }) });
+  const f = heldFiles(files);
+  const store = createProjectStore({ index: h.index, files: f.files, now, ...(lock && { lock }) });
   const doc = createDocument({ name: 'Bracket', now: '2026-12-01T00:00:00.000Z' });
   await store.save(doc);
-  return { store, h, doc, id: doc.id };
+  return { store, h, f, doc, id: doc.id };
 }
 
 const L0: LinkedFile = { file: 'Bracket.extrudo', modified: 1_000, sha256: 'a'.repeat(64) };
@@ -144,24 +187,41 @@ type Update = (s: ProjectStore, doc: ExtrudoDocument) => Promise<unknown>;
 
 const updates: Record<string, Update> = {
   save: (s, doc) => s.save(renamed(doc, 'Saved')),
+  rename: (s, doc) => s.rename(doc.id, 'Renamed'),
   writeThumbnail: (s, doc) => s.setThumbnail(doc.id, png()),
   link: (s, doc) => s.link(doc.id, L1),
   trash: (s, doc) => s.trash(doc.id),
+  restore: (s, doc) => s.restore(doc.id),
 };
+
+/**
+ * The reads of the entry an update makes before the one it puts back: a
+ * rename loads the document (which looks the entry up) and then saves.
+ */
+const readsBefore: Record<string, number> = { rename: 1 };
 
 /** What each update leaves in the entry, checked once both are done. */
 const expectations: Record<string, (entry: Record<string, unknown>) => void> = {
   save: (e) => expect(e.name).toBe('Saved'),
+  rename: (e) => expect(e.name).toBe('Renamed'),
   writeThumbnail: (e) => expect(e.hasThumbnail).toBe(true),
   link: (e) => expect(e.linked).toEqual(L1),
   trash: (e) => expect(e.trashed).toBeDefined(),
+  restore: (e) => expect(e.trashed).toBeUndefined(),
 };
+
+/** A design linked to L0, in the trash when a `restore` is among the updates. */
+async function setUp(kind: Kind, names: string[]) {
+  const t = await makeStore(kind);
+  await t.store.link(t.id, L0);
+  if (names.includes('restore')) await t.store.trash(t.id);
+  return t;
+}
 
 /** `first` holds just after it read the entry, `second` runs, then `first` goes on. */
 async function overlap(kind: Kind, first: string, second: string) {
-  const t = await makeStore(kind);
-  await t.store.link(t.id, L0);
-  const hold = t.h.holdNextRead();
+  const t = await setUp(kind, [first, second]);
+  const hold = t.h.holdNextRead(readsBefore[first]);
   const a = (updates[first] as Update)(t.store, t.doc);
   await hold.read;
   const b = (updates[second] as Update)(t.store, t.doc);
@@ -182,6 +242,18 @@ const pairs: [string, string][] = [
   ['trash', 'save'],
   ['trash', 'link'],
   ['link', 'trash'],
+  ['rename', 'link'],
+  ['link', 'rename'],
+  ['rename', 'writeThumbnail'],
+  ['writeThumbnail', 'rename'],
+  ['rename', 'trash'],
+  ['trash', 'rename'],
+  ['restore', 'save'],
+  ['save', 'restore'],
+  ['restore', 'link'],
+  ['link', 'restore'],
+  ['restore', 'writeThumbnail'],
+  ['writeThumbnail', 'restore'],
 ];
 
 describe.each(['memory', 'browser', 'desktop'] as const)(
@@ -221,6 +293,28 @@ describe.each(['memory', 'browser', 'desktop'] as const)(
           for (const name of [first, second, third]) expectations[name]?.(entry);
         },
       );
+
+      it("a save that comes while a rename reads the document lands after the rename: the save's design and name stay, in the document and the entry", async () => {
+        const t = await makeStore(kind);
+        const hold = t.f.holdNextDocumentRead();
+        const renaming = t.store.rename(t.id, 'Renamed');
+        await hold.read;
+        const later: ExtrudoDocument = {
+          ...t.doc,
+          name: 'Saved',
+          parameters: [
+            { id: 'p1' as ParameterId, name: 'wall', expression: '2 mm', unit: 'length' },
+          ],
+        };
+        const saving = t.store.save(later);
+        await settle();
+        hold.release();
+        await Promise.all([renaming, saving]);
+        const stored = await t.store.load(t.id);
+        expect(stored.parameters.map((p) => p.name)).toEqual(['wall']);
+        expect(stored.name).toBe('Saved');
+        expect((await t.store.get(t.id))?.name).toBe('Saved');
+      });
 
       it('two saves, the first held after its read: the entry and the document both end with the second', async () => {
         const t = await makeStore(kind);
@@ -294,8 +388,9 @@ describe.each(['memory', 'browser', 'desktop'] as const)(
           await t.store.setThumbnail(other.id, png());
           return 'done';
         })();
-        const timeout = new Promise((resolve) => setTimeout(() => resolve('waited'), 1_000));
-        expect(await Promise.race([others, timeout])).toBe('done');
+        // While the first design's save holds its read: waiting for it would
+        // never end, and the test would time out.
+        expect(await others).toBe('done');
         expect(await t.store.get(other.id)).toMatchObject({
           name: 'Other saved',
           linked: L1,
@@ -306,13 +401,34 @@ describe.each(['memory', 'browser', 'desktop'] as const)(
       });
     });
 
+    describe('4. updates that overlap nothing', () => {
+      it('keeps what main does: save, link, thumbnail, trash, restore, rename and unlink one after another leave the entry main leaves', async () => {
+        const t = await makeStore(kind);
+        await t.store.save(renamed(t.doc, 'Saved'));
+        await t.store.link(t.id, L0);
+        await t.store.setThumbnail(t.id, png());
+        await t.store.trash(t.id);
+        expect((await t.store.get(t.id))?.trashed).toBe('2026-12-09T10:00:03.000Z');
+        await t.store.restore(t.id);
+        await t.store.rename(t.id, '  Renamed ');
+        await t.store.link(t.id, undefined);
+        expect(await t.store.get(t.id)).toEqual({
+          id: t.id,
+          name: 'Renamed',
+          created: '2026-12-01T00:00:00.000Z',
+          modified: '2026-12-09T10:00:04.000Z',
+          hasThumbnail: true,
+        });
+        expect((await t.store.load(t.id)).name).toBe('Renamed');
+      });
+    });
+
     describe('5. a delete that overlaps an update', () => {
-      it.each(['save', 'writeThumbnail', 'link', 'trash'])(
+      it.each(['save', 'rename', 'writeThumbnail', 'link', 'trash', 'restore'])(
         '%s held after its read, the delete meanwhile: the entry stays gone',
         async (first) => {
-          const t = await makeStore(kind);
-          await t.store.link(t.id, L0);
-          const hold = t.h.holdNextRead();
+          const t = await setUp(kind, [first]);
+          const hold = t.h.holdNextRead(readsBefore[first]);
           const a = (updates[first] as Update)(t.store, t.doc);
           await hold.read;
           const purging = t.store.purge(t.id);
