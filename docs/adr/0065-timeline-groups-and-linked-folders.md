@@ -393,6 +393,8 @@ amendment:
   second (it would write the same state again); the attempt's outcome sets
   the third. A failed attempt is not tried again by itself: the next save or
   the close tries it. A conflict is not owed: the next open's check says it.
+  Save As… (`adopt`) clears a failed attempt: the new file was just written
+  elsewhere.
 - **A save during a turn is owed one trailing write.** However many saves
   come while something runs, there is one more write after it, through the
   throttle like any save.
@@ -409,9 +411,11 @@ amendment:
   outcome (an error included, the link then unchanged). With nothing owed it
   resolves, skipped, when what runs has ended. A waiting throttled write is
   cancelled when the sync's `flush` starts, which is after the close has
-  awaited the link's read from the index and autosave's flush; a timer that
-  fires before then queues the write the close would make, and the close
-  joins it. After `flush`, saves do nothing and no timer is armed.
+  awaited the link's read from the index and autosave's flush. A timer that
+  fires before then queues a write: if that write's turn hasn't started, the
+  close joins it; if it has, the close queues a turn of its own, which writes
+  if something is still owed (or autosave's status said unsaved) and else
+  resolves skipped. After `flush`, saves do nothing and no timer is armed.
 - **After a close, a conflict toast's buttons do nothing** (`available` is
   false, and a click that comes anyway is ignored).
 - **A file written clears the conflict.** A `written` outcome means the file
@@ -426,15 +430,24 @@ amendment:
   save of it lands after this one, used whether or not the autosaver saw the
   change (it is disposed of when the page closed during the load) and
   whatever its status. `store` forces no thumbnail: that waits for idle time
-  and `thumbnailReady`, so it shows the loaded design once the model has
-  computed it. Then the link is recorded, the index before memory. Every
+  and `thumbnailReady`, which in the app (`modelSettled`) is false while a
+  recompute runs and while one is pending (after a change the recomputer
+  waits a moment before it says `computing`, and its status still describes
+  the old bodies), so the thumbnail shows the loaded design once the model has
+  computed it. Then the link is recorded, the index before memory (here and
+  in Overwrite; a write's `saveLink` and `adopt` set memory first). If that
+  record fails, the message is "Loaded <file>, but couldn't record it as the
+  linked file: …", and the link stays, so the next write finds the change
+  again. Every
   write after the stretch (one owed by a save during it, a close's) builds
   its archive from the loaded design, and finds the link on the file as read,
   so it says nothing about a change. Autosave's save never waits for the
   sync, and the write-back a finished save starts is not awaited
   (`useLinkedFolder`), so the stretch cannot wait for itself.
-- **A load whose design closed during the read does nothing**: no restore, no
-  store, no link. The next open's check finds the change again.
+- **A load whose design closed during the read stops**: the design is not
+  restored or stored, and the link stays, so the next open's check finds the
+  change again. Only the file's attachments, written before the check, stay
+  in storage, named by nothing.
 - **A load whose store fails says so.** The design is on screen but not
   stored: the message is "Loaded <file>, but couldn't store it in this
   browser: …", and the link stays, so the next write finds the change again
@@ -467,9 +480,10 @@ amendment:
   write-backs and the close. No timeout is added here.
 - "Save to Linked Folder"'s first write (`link(file)`) checks nothing in its
   turn: its check that the name is free runs before the queue (as before).
-- `ProjectStore.save` reads the index entry and puts it back with the link
-  it read, outside the queue. A save that overlaps a link change can put the
-  old link back in the index; the link in memory stays right, but a close
+- `ProjectStore.save`, and `writeThumbnail` (in idle time after every save,
+  so just when that save's write-back records its link), read the index entry
+  and put it back with the link they read, outside the queue. One that
+  overlaps a link change can put the old link back in the index; the link in memory stays right, but a close
   before the next write leaves the old link in the index, and the next open
   says "changed on disk" for a file nobody else touched (as before).
 - Every Load from disk is followed by one write of the loaded design to the

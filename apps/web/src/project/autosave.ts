@@ -32,8 +32,9 @@ export interface Autosaver extends StoreApi<AutosaveState> {
    * every save (after a save on its way), whether or not this autosaver saw
    * the change (it may have been disposed of, or be in error), and throws if
    * that fails. Unlike `flush`, it never forces the thumbnail: that still
-   * waits for idle time and `thumbnailReady`, so it shows the design once the
-   * model has computed (Load from disk, ADR-0065 amendment of 2026-12-09).
+   * waits for idle time and `thumbnailReady` (in the app `modelSettled`: no
+   * recompute running or pending), so it shows the design once the model has
+   * computed it (Load from disk, ADR-0065 amendment of 2026-12-09).
    */
   store(): Promise<void>;
   retry(): Promise<void>;
