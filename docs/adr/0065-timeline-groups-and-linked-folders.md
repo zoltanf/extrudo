@@ -471,23 +471,17 @@ amendment:
 
 - The queue is per open design in one tab. Two tabs with the same design
   open each have their own queue and are not coordinated.
-- A design opened again while its close write or a load still runs gets a
-  queue of its own. The page it opens can hold the old design while the link
-  in the index is already on the loaded file; its next save then writes the
-  old design to the file. The page does not wait for a pending linked close
-  (as before this amendment).
+- (A design opened again while its close write or a load still ran: covered
+  by the amendment "the index entry, and a design opened again".)
 - A step that never settles (a write hung on a network drive) now holds up
   every other linked-file action of that design (saves, Save As…'s link, Load
   from disk, Overwrite, close); before this amendment it held up only the
   write-backs and the close. No timeout is added here.
 - "Save to Linked Folder"'s first write (`link(file)`) checks nothing in its
   turn: its check that the name is free runs before the queue (as before).
-- `ProjectStore.save`, and `writeThumbnail` (in idle time after every save,
-  so just when that save's write-back records its link), read the index entry
-  and put it back with the link they read, outside the queue. One that
-  overlaps a link change can put the old link back in the index; the link in memory stays right, but a close
-  before the next write leaves the old link in the index, and the next open
-  says "changed on disk" for a file nobody else touched (as before).
+- (`ProjectStore.save` and `writeThumbnail` putting an old link back in the
+  index: covered by the amendment "the index entry, and a design opened
+  again".)
 - (Every Load from disk was followed by one write of the loaded design to
   the file: covered by the next amendment.)
 - A close right after a change, before the model has computed it, still
@@ -628,3 +622,114 @@ it relies on the load's own save reaching the sync before the load ends
   or a save during a running write): after the link moves, that write goes to
   the new file, with the design Save As… just wrote there. Same cause (what
   is owed survives a link change), a separate follow-up.
+
+## Amendment, 2026-12-09: the index entry, and a design opened again
+
+Two items the amendment "one owner" left not covered.
+
+**The index entry.** `ProjectStore.save` (after writing the document),
+`writeThumbnail` (in idle time after every save, so just when that save's
+write-back records its link), `link`, `trash` and `restore` each read the
+design's index entry and put it back whole. Nothing ordered them, so one that
+overlapped another put back what it had read: a save or a thumbnail put the old
+link back over a link just recorded (memory right, the index wrong: a close
+before the next write, and the next open said "changed on disk" for a file
+nobody else touched); a link change or a thumbnail put back the name and dates
+a save had just stored; a save put `hasThumbnail` back to false, or took the
+design out of the trash; a link change or a thumbnail after a delete's read
+brought the deleted entry back; and two saves could leave the entry with the
+first one's name and time and the document with the second's. The tests in
+`packages/storage/src/index-entry.test.ts` fail on the code before this
+amendment, for the in-memory, the browser's and the desktop's index, except
+those titled "keeps what main does".
+
+- **One design's entry is updated one change at a time.** `createProjectStore`
+  runs every read-and-put of an entry under a lock of its own,
+  `extrudo:entry:<id>`, through the store's `lock`: a save (the document and
+  the entry), a rename (the read of the document and the save), a thumbnail
+  (refusing a design that is gone before it writes anything), `link`, `trash`,
+  `restore` and `purge`. Each starts from the entry as the one before left it.
+  A lock and not a write of only its own fields: neither IndexedDB nor the
+  desktop's index file offers a partial update, and a save's document write
+  must stay ordered with its entry. Per store: the browser's lock is the Web
+  Locks API (across every tab of this origin, so two tabs' updates of one entry
+  are ordered too, though not their links' meaning: see "Not covered"); the
+  desktop's and the in-memory store's is `localLock` (one desktop process owns
+  the directory). An update that throws releases the lock and leaves the entry
+  as it was (IndexedDB's put and the index file's rename are atomic); the next
+  update runs. Each design has its own lock: designs don't wait for each other.
+  The entry lock is taken inside the versions lock (a version saves through
+  `save`), never around it. Reads (`get`, `list`) take no lock.
+- **A delete is one of them.** `purge` reads, deletes the entry and removes
+  the folder under the entry's lock: an update that came first ends before,
+  and a thumbnail, a link change or the trash that comes after finds no entry
+  and fails. A save that comes after makes the design again (a save is also how
+  a design is made, as before).
+- Duplicate and import make a new entry through `save` and `writeThumbnail`,
+  which take the lock; they update no existing entry. Two imports of one file
+  at once can both find no entry with that ID (as before).
+- A save that overlaps nothing stores what it stored before. The lock costs a
+  promise per update in the desktop and memory stores (about 1 µs per save,
+  measured over 3,000 saves of the in-memory store), and a Web Locks request in
+  the browser (about 0.09 ms in Chrome, beside about 1.2 ms for one OPFS write
+  of 20 KB, which every save makes as well).
+
+**A design opened again.** The page waited for `allSaved()` (closing
+autosavers) only. A linked design's close writes its file after whatever of it
+still runs, and the page does not wait for that. A design opened again before
+the close write recorded its link read the old link, and its next save said
+"changed on disk" for its own file. A design opened again while a Load from
+disk still ran could read the old design and then the link the load recorded
+on the loaded file; its next save wrote the old design over that file, with no
+message. The tests in `apps/web/src/project/linkedRaces.test.ts` (sections "a
+design opened again while its linked close work runs" and "opening again")
+fail on the code before this amendment, except those titled "keeps what main
+does".
+
+- **A design opens only once its closed pages' linked work has ended.**
+  `LinkedProject.close` registers its own promise (`closingLinked`,
+  `linkedClosing.ts`): the close write after whatever runs (a write, a load,
+  Overwrite, Save to Linked Folder, Save As…'s link). `ProjectPage` awaits
+  `settledForOpen(id)` (`allSaved`, then `linkedSettled(id)`) before it reads
+  the design or the index. The linked project's own read of the link, which the
+  open check and every write wait for (`ready`), waits for `linkedSettled(id)`
+  too. A design known not to be linked, with nothing of its sync running,
+  registers nothing. Another design, the home screen (`allSaved` only) and a
+  design that is not linked don't wait.
+- **At most `LINKED_CLOSE_WAIT_MS` (10 s).** A step that never settles (a
+  write hung on a network drive) must not keep the design shut. 10 s is the
+  throttle, the longest the app already lets a write wait, and well beyond a
+  normal write. Meanwhile the page shows what it shows while it loads (no
+  message); in the normal case the wait is as long as the close write (and a
+  load still running) takes, and none when no close work runs. After 10 s the design opens, and the work
+  still running is **overtaken**: nothing waits for it again, and a Load from
+  disk still running stores nothing and records no link after its restore or
+  its store (its closed page's own design was restored, nothing else). So the
+  page that opened holds the design and the link as they were when it read
+  them, never an older design with the link on a loaded file: a load stores the
+  design before it records the link, and a load overtaken after its store
+  records nothing. A close write that lands after the open records its link as
+  usual; the new page still has the old link in memory, so its next save says
+  "changed on disk" and writes nothing (Load from disk or Overwrite settles it).
+- **Desktop.** One window; a file opened from the system (`openExternalFile`)
+  that is linked to a design navigates to that design's page, the same path:
+  the same wait. A file that is not linked yet is imported as a new design,
+  with nothing to wait for.
+
+**Rejected.** A check at the new page's first write that the link in the index
+is the one it read: the old design would already be on screen, and the write
+would only refuse. Waiting with no bound: a hung network drive would keep the
+design shut until a reload.
+
+**Not covered.**
+
+- Two tabs with one design open each have their own queue and are not
+  coordinated (the entry's updates are ordered across tabs, not the links'
+  meaning), and a design opened in another tab does not wait for this tab's
+  close.
+- A step that never settles still holds up every other linked-file action of
+  its page (amendment "one owner"); a reopen waits for it 10 s, then opens with
+  the old link, and the next save says "changed on disk" once the step lands.
+- A Load from disk overtaken during its store: the store can land after the
+  new page read the design. Storage then holds the loaded design under the
+  old link until the new page's next save stores its own design.

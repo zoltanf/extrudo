@@ -1,6 +1,6 @@
 /**
  * Linked-file work a closed page left running, by design (ADR-0065,
- * amendment of 2026-12-10). A linked design's close writes its file once
+ * amendment of 2026-12-09: opened again). A linked design's close writes its file once
  * more, after whatever of it still runs (a write, a Load from disk), and the
  * page does not wait for it. A design opened again meanwhile would read the
  * stored design and the link before that work recorded its own: then its next

@@ -144,7 +144,7 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
    * read when the project opens. A write waits for it: the first autosave must
    * not be the one that finds no link and does nothing. Read only once the
    * linked work of this design's closed pages has ended (amendment of
-   * 2026-12-10), so it is the link that work recorded; the page waits for the
+   * 2026-12-09: opened again), so it is the link that work recorded; the page waits for the
    * same before it reads the design (`settledForOpen`).
    */
   const ready: Promise<void> = linkedSettled(id)
@@ -407,7 +407,7 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       })();
       // The close write, and a load or write still running, can end after the
       // page has gone: the next open of this design waits for them
-      // (amendment of 2026-12-10). A design known not to be linked, with
+      // (amendment of 2026-12-09: opened again). A design known not to be linked, with
       // nothing running, leaves nothing to wait for.
       if (!known || link !== undefined || !sync.idle()) closing = closingLinked(id, done);
       return done;

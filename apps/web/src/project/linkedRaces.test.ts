@@ -1672,7 +1672,7 @@ describe('hard conditions (amendment of 2026-12-09)', () => {
   });
 });
 
-describe('a design opened again while its linked close work runs (ADR-0065, amendment of 2026-12-10)', () => {
+describe('a design opened again while its linked close work runs (ADR-0065, amendment of 2026-12-09: opened again)', () => {
   it('1. reopened during the close write: the new page has the link that write recorded, and its next save writes with no message', async () => {
     const t = await projectSetup();
     t.change('closing');
@@ -1745,7 +1745,7 @@ describe('a design opened again while its linked close work runs (ADR-0065, amen
   });
 });
 
-describe('opening again: a step that never settles, and what does not wait (ADR-0065, amendment of 2026-12-10)', () => {
+describe('opening again: a step that never settles, and what does not wait (ADR-0065, amendment of 2026-12-09: opened again)', () => {
   it(`3. a close write that never settles: the design opens after ${LINKED_CLOSE_WAIT_MS / 1000} s; when that write lands, the next save says "changed on disk" and writes nothing`, async () => {
     const t = await projectSetup();
     t.change('closing');

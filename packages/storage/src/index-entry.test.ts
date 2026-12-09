@@ -1,7 +1,7 @@
 /**
  * One design's index entry when updates overlap (ADR-0065, amendment of
- * 2026-12-10): a save, a thumbnail, a link change, the trash and a delete each
- * read the entry and put it back. Each test holds one update just after it
+ * 2026-12-09: the index entry): a save, a thumbnail, a link change, the
+ * trash and a delete each read the entry and put it back. Each test holds one update just after it
  * read the entry, lets another one run, then lets the first go, and looks at
  * what the entry holds. Every store the app uses: the in-memory index, the
  * browser's IndexedDB index and the desktop's index file.
@@ -104,7 +104,7 @@ function heldIndex(base: ProjectIndex) {
 type Kind = 'memory' | 'browser' | 'desktop';
 
 async function makeStore(kind: Kind) {
-  let clock = Date.parse('2026-12-10T10:00:00.000Z');
+  let clock = Date.parse('2026-12-09T10:00:00.000Z');
   const now = () => {
     clock += 1000;
     return new Date(clock).toISOString();

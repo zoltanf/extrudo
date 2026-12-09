@@ -1646,11 +1646,9 @@ computed). **Overwrite** re-checks `closed` and `link === clickedOn` inside
 `exclusive`, writes the index before memory, says a failure, then `writeNow()`
 (joins a queued write). A second `link(file)` for the file already linked is
 `skipped`. `openExternalFile` joins an open of the same path that is still on
-its way (`opening`). Not coordinated: two tabs; a design reopened during its
-close write or a load (it can hold the old design with the link on the loaded
-file); a hung step holds up every linked-file action of that design (no
-timeout); `ProjectStore.save` and `writeThumbnail` can put an old link back in
-the index.
+its way (`opening`). Not coordinated: two tabs; a hung step holds up every
+linked-file action of that design (no timeout; a reopen waits for it 10 s, see
+below).
 **Amendment (2026-12-09, Load from disk takes the file's design and leaves the
 file as read):** Load from disk takes the file's **name** too (`restoreDocument`
 dispatches `restoreVersion` with `name: true`, one undo step, trimmed as a
@@ -1684,6 +1682,31 @@ coordinated: the app's own changes after a restore (`followBodyNames`,
 outside the autosaver, so `lastStored()` can be older than storage after a
 failed autosave; Save As… while a write to the old file is owed writes the new
 file once more.
+**Amendment (2026-12-09, the index entry, and a design opened again):**
+**every read-and-put of one design's index entry runs under
+`extrudo:entry:<id>`** (`withEntry` in `project-store.ts`, through the store's
+`lock`: Web Locks in the browser, `localLock` on the desktop and in memory):
+`save` (document and entry), `rename` (load and save), `writeThumbnail`
+(`summaryOf` before any write), `link`, `trash`, `restore`, `purge` (read,
+delete, remove the folder). Never read an entry and put it back outside it
+(`index-entry.test.ts` holds one update after its read for every pair, on the
+memory, IndexedDB and Node indexes); take it inside the versions lock, never
+around it; reads take none; one lock per design. **A design opens only once
+its closed pages' linked work has ended**: `LinkedProject.close` registers its
+promise (`closingLinked`, `linkedClosing.ts`) unless the link is known absent
+and `sync.idle()`; `ProjectPage` awaits `settledForOpen(id)` (`allSaved`, then
+`linkedSettled(id)`) before reading the design or the index, and the linked
+project's `ready` awaits `linkedSettled(id)` before reading the link. Never
+read either at open before that. **At most `LINKED_CLOSE_WAIT_MS` (10 s)**:
+then the waiting entries are `overtaken` (never waited for again) and a load
+still running returns after its restore and after its store
+(`overtaken()`), so a page holds the design and the link of one moment, never
+an older design with a loaded file's link; a close write that lands later
+records its link, and the new page's next save says "changed on disk". Another
+design, the home screen and an unlinked design never wait. Not coordinated:
+two tabs (entry updates are ordered across tabs, the links' meaning is not); a
+load overtaken during its store can store the loaded design after the new page
+read the old one.
 **2026-10-29:** in the kernel's booleans (`finishBoolean`: fuse, cut, common, split) a **simplified** one runs **on copies of both inputs** (the face merge, `UnifySameDomain`, changed sub-shapes shared with the live body in place, safe input mode or not) and **checks the merged result, falling back to the plain boolean built again from the inputs** when the merge broke it (faces on one cylinder came out unorientable); **never `SetNonDestructive(true)`** on a boolean (a fillet after such a cut ran forever); the recompute engine's **`#checkSound`** refuses a feature whose fresh body fails `Kernel.isValid` or has no face ("The <feature> made a broken body …", "… an empty body …"), releases its handles and keeps the bodies before it, so **no evaluator ever gets a broken body** (a body read from a file is kept with a warning instead: `keepsBrokenBodies`, set only by the import feature); `Kernel.brokenSolidForTests` / the `test-broken`, `test-empty` and `test-broken-kept` features exist for those tests only. **2026-11-04 (#181):** after the merge, an open arc the merge rebuilt gets its input edge's circle back (same arc and direction, input 0 first) when all its faces are planar (`keepInputCircles`, between `SimplifyResult` and the validity check), so an extrude of several profiles is parametrized like its sketch and a later join merges its cylinders; never leave a merged arc on OCCT's new circle. **2026-11-06:** `finishBoolean` counts the overlaps a boolean **missed** (`missedOverlaps`: solids only, per solid of the tool that **met** the target in the pave filler's interference table; a suspect is a cut wall the result lacks, a fuse tool swallowed or left apart, an empty common; it counts only if a point 1e-2 mm inside the tool (not closer: near-coincident pockets leave micrometre slivers) classifies inside the target, outside for a swallowed one) and, when > 0, **builds the boolean once more with fuzzy value 1e-4** (`TOUCH`; 1e-6 and 1e-5 came out wrong or invalid); the retry is kept only if valid and missing fewer, and its history names the result. Operands with no contact, and tools that only touch, never retry; never detect it by volume (as slow as the boolean), by `IsDeleted` (false for untouched tool faces), by OCCT's alerts (none in the f3d case) or on the whole result (an extrude's compound tool hides a missed prism behind one that cut). **2026-11-10:** a **fuse** whose tool solid comes out as a solid of its own (`strandedTools`: a result solid made only of that tool solid's faces, the solid **met nothing** in the interference table — one that met along an edge or line stays apart at any fuzzy value — boxes within, exact distance ≤ `kTouch`) gets the same single retry; kept if valid and missing no more with fewer solids. **`kTouch` (facade, 1e-4) and `TOUCH` (`features/operation.ts`) must stay equal** (`join-gap.test.ts` joins at 0.9 × `TOUCH`); both retries use `kTouch`. Cut and common need nothing in that band (the tool is apart).
 
 ADR-0066 (P4-06, slice 1) added **drawings into a sketch**: `@extrudo/io`

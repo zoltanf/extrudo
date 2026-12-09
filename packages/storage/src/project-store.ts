@@ -170,11 +170,12 @@ export function createProjectStore(options: ProjectStoreOptions): ProjectStore {
     lock(`extrudo:versions:${id}`, task);
   /**
    * A project's index entry is read and put back only under this lock
-   * (ADR-0065, amendment of 2026-12-10): a save, a thumbnail, a link change,
-   * the trash and a delete each take it, so each update starts from the entry
-   * as the one before left it, and none puts back a field another changed
-   * meanwhile. One lock per project: projects don't wait for each other. Taken
-   * inside the versions lock (a version saves through `save`), never around it.
+   * (ADR-0065, amendment of 2026-12-09: the index entry). A save, a rename,
+   * a thumbnail, a link change, the trash and back, and a delete each take
+   * it, so each update starts from the entry as the one before left it, and
+   * none puts back a field another changed meanwhile. One lock per project:
+   * projects don't wait for each other. Taken inside the versions lock (a
+   * version saves through `save`), never around it.
    */
   const withEntry = <T>(id: ProjectId, task: () => Promise<T>) => lock(`extrudo:entry:${id}`, task);
 
