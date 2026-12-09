@@ -30,6 +30,12 @@
  * tried again by itself; the next save or the close tries it). A close writes
  * once more only if something is owed, after whatever runs. Every write looks
  * at the file first, against the link as it is when the write starts.
+ *
+ * Nothing is owed while the file holds the design as it is now (`holds`: Load
+ * from disk read it, and the design hasn't changed since): what was owed
+ * before is dropped, a save arms nothing and a write writes nothing, so a
+ * load with no edit after it leaves the file as it was read (amendment of
+ * 2026-12-09, Load from disk).
  */
 import { FILE_EXTENSION } from '@extrudo/core';
 import { type LinkedFile, sha256HexAsync } from '@extrudo/storage';
@@ -90,6 +96,13 @@ export interface LinkContext {
    * be able to say that the file changed on disk.
    */
   report?(outcome: LinkOutcome): void;
+  /**
+   * Whether the file already holds the design as it is now: Load from disk
+   * read it and the design hasn't changed since. Then nothing is owed: what
+   * was owed before is dropped, a save arms no write and a write writes
+   * nothing. Without it, never.
+   */
+  holds?(): boolean;
   /** Clock, for tests. */
   now?(): number;
   /** Timer, for tests. */
@@ -200,6 +213,20 @@ export function createLinkSync(ctx: LinkContext): LinkSync {
     }
   };
 
+  /**
+   * Whether the file holds the design as it is now (`ctx.holds`); if so,
+   * nothing is owed any more: the saves before (a design the user rejected
+   * by loading the file, or the loaded design itself), a throttled write
+   * waiting and a failed attempt are all dropped.
+   */
+  const quiet = (): boolean => {
+    if (!ctx.holds?.()) return false;
+    dirty = false;
+    cancelWaiting();
+    failed = false;
+    return true;
+  };
+
   const turn = <T>(fn: () => Promise<T>): Promise<T> => {
     busy++;
     const result = tail.then(fn);
@@ -276,7 +303,7 @@ export function createLinkSync(ctx: LinkContext): LinkSync {
       cancelWaiting();
       // The link as it is now, when this write starts (a trailing one included).
       const link = ctx.link();
-      if (!link) return { kind: 'skipped' };
+      if (!link || quiet()) return { kind: 'skipped' };
       return (await blocked(link)) ?? writeFile(link.file);
     });
 
@@ -300,7 +327,7 @@ export function createLinkSync(ctx: LinkContext): LinkSync {
       dirty = true;
       return { kind: 'skipped' };
     }
-    if (!ctx.link()) return { kind: 'skipped' };
+    if (!ctx.link() || quiet()) return { kind: 'skipped' };
     const wait = LINK_THROTTLE_MS - (now() - lastAttempt);
     if (wait > 0) {
       cancelWaiting();
