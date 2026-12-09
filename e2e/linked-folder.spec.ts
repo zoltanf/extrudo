@@ -241,6 +241,41 @@ test('a file that changed on disk is a conflict, and Overwrite wins', async ({ p
   await expect.poll(() => nameIn(page, 'Bracket.extrudo')).toBe('Mine');
 });
 
+test('Load from disk takes the file as it is: nothing is written back until the next edit', async ({
+  page,
+}) => {
+  // Two throttle waits and a write.
+  test.setTimeout(90_000);
+  await linkFolder(page);
+  await page.getByRole('button', { name: 'New design' }).click();
+  await expect(page).toHaveURL(/#\/p\/[0-9a-f-]+$/);
+  await rename(page, 'Bracket');
+  await fileAction(page, 'Save to Linked Folder');
+  await expect.poll(() => linkedFiles(page)).toEqual(['Bracket.extrudo']);
+
+  // Someone else writes the file, as a synced folder would.
+  await page.waitForTimeout(100);
+  const theirs = writeArchive(createDocument({ name: 'Theirs' }));
+  await putLinked(page, 'Bracket.extrudo', theirs);
+
+  await rename(page, 'Mine');
+  await page.waitForTimeout(12_000);
+  const conflict = page.getByRole('alert').filter({ hasText: 'Bracket.extrudo changed on disk.' });
+  await conflict.getByRole('button', { name: 'Load from disk' }).click();
+  await expect(page.getByText('Loaded Bracket.extrudo from the linked folder.')).toBeVisible();
+  await expect(saveStatus(page)).toHaveText('Saved');
+
+  // Past the throttle: a write the load owed would have come by now.
+  await page.waitForTimeout(12_000);
+  expect(Buffer.from(await readLinked(page, 'Bracket.extrudo')).equals(Buffer.from(theirs))).toBe(
+    true,
+  );
+
+  // An edit after the load is written.
+  await rename(page, 'Edited');
+  await expect.poll(() => nameIn(page, 'Bracket.extrudo'), { timeout: 20_000 }).toBe('Edited');
+});
+
 test('a folder that needs permission again says so, and Reconnect grants it', async ({ page }) => {
   await linkFolder(page);
   await page.getByRole('button', { name: 'New design' }).click();

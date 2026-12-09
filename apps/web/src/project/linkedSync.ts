@@ -31,11 +31,11 @@
  * once more only if something is owed, after whatever runs. Every write looks
  * at the file first, against the link as it is when the write starts.
  *
- * Nothing is owed while the file holds the design as it is now (`holds`: Load
- * from disk read it, and the design hasn't changed since): what was owed
- * before is dropped, a save arms nothing and a write writes nothing, so a
- * load with no edit after it leaves the file as it was read (amendment of
- * 2026-12-09, Load from disk).
+ * Nothing is owed while the file holds what a write would write (`holds`:
+ * Load from disk read it, and no other design has been stored since): what
+ * was owed before is not written, a save arms nothing and a write writes
+ * nothing, so a load with no edit after it leaves the file as it was read
+ * (amendment of 2026-12-09, Load from disk).
  */
 import { FILE_EXTENSION } from '@extrudo/core';
 import { type LinkedFile, sha256HexAsync } from '@extrudo/storage';
@@ -97,10 +97,10 @@ export interface LinkContext {
    */
   report?(outcome: LinkOutcome): void;
   /**
-   * Whether the file already holds the design as it is now: Load from disk
-   * read it and the design hasn't changed since. Then nothing is owed: what
-   * was owed before is dropped, a save arms no write and a write writes
-   * nothing. Without it, never.
+   * Whether the file already holds what a write would write: Load from disk
+   * read it, and no other design has been stored since. Then nothing is
+   * owed: what was owed before is not written, a save arms no write and a
+   * write writes nothing. Without it, never.
    */
   holds?(): boolean;
   /** Clock, for tests. */
@@ -214,16 +214,14 @@ export function createLinkSync(ctx: LinkContext): LinkSync {
   };
 
   /**
-   * Whether the file holds the design as it is now (`ctx.holds`); if so,
-   * nothing is owed any more: the saves before (a design the user rejected
-   * by loading the file, or the loaded design itself), a throttled write
-   * waiting and a failed attempt are all dropped.
+   * Whether the file already holds what a write would write (`ctx.holds`).
+   * Then nothing is owed: a save arms nothing, a write (a throttled one, a
+   * close's, one owed by an earlier save or a failed attempt) writes nothing,
+   * and a throttled write still waiting is dropped.
    */
   const quiet = (): boolean => {
     if (!ctx.holds?.()) return false;
-    dirty = false;
     cancelWaiting();
-    failed = false;
     return true;
   };
 
