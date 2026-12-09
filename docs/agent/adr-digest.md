@@ -1693,8 +1693,9 @@ delete, remove the folder). Never read an entry and put it back outside it
 memory, IndexedDB and Node indexes); take it inside the versions lock, never
 around it; reads take none; one lock per design. **A design opens only once
 its closed pages' linked work has ended**: `LinkedProject.close` registers its
-promise (`closingLinked`, `linkedClosing.ts`) unless the link is known absent
-and `sync.idle()`; `ProjectPage` awaits `settledForOpen(id)` (`allSaved`, then
+promise (`closingLinked`, `linkedClosing.ts`; it also awaits `linkNow` runs
+still on their way, `linking`) unless the link is known absent, `sync.idle()`
+and no `linkNow` runs; `ProjectPage` awaits `settledForOpen(id)` (`allSaved`, then
 `linkedSettled(id)`) before reading the design or the index, and the linked
 project's `ready` awaits `linkedSettled(id)` before reading the link. Never
 read either at open before that. **At most `LINKED_CLOSE_WAIT_MS` (10 s)**:

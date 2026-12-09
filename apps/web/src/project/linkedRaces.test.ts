@@ -1877,6 +1877,30 @@ describe('opening again: a step that never settles, and what does not wait (ADR-
     expect(notes).toEqual([]);
   });
 
+  it('1. a design closed while Save to Linked Folder is on its way to its turn: the reopen waits, and has the link it recorded', async () => {
+    const t = await projectSetup({ linked: false });
+    await settle();
+    let saves = 0;
+    t.slowSave(() => saves++ === 0);
+    t.change('unsaved');
+    // Its autosave flush takes a second; the close comes meanwhile.
+    const linking = t.project.linkNow();
+    await settle();
+    const closing = t.close();
+    const opening = t.reopen();
+    await t.wait(1_500);
+    expect(t.slowSaves).toHaveLength(1);
+    await Promise.all([linking, closing]);
+    const page = await opening;
+    const stored = (await t.projects.get(t.id))?.linked;
+    expect(stored?.file).toBe('Bracket.extrudo');
+    expect(page.project.link()).toEqual(stored);
+    expect(t.onDisk()).toEqual(['unsaved']);
+    await page.edit('again');
+    expect(page.texts()).toEqual([]);
+    expect(t.onDisk()).toEqual(['unsaved', 'again']);
+  });
+
   it('5. keeps what main does: with no close work running, a design opens without waiting', async () => {
     const t = await projectSetup();
     expect(linkedClosing(t.id)).toBe(false);

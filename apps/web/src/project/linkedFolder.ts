@@ -140,12 +140,17 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
   let closing: { overtaken(): boolean } | undefined;
   const overtaken = () => closing?.overtaken() ?? false;
   /**
+   * "Save to Linked Folder" runs on its way to its turn (it reads the link and
+   * the folder first): a close waits for them as for its own write.
+   */
+  const linking = new Set<Promise<unknown>>();
+  /**
    * The link is in the project index, not the document (ADR-0065 §3), so it is
    * read when the project opens. A write waits for it: the first autosave must
    * not be the one that finds no link and does nothing. Read only once the
    * linked work of this design's closed pages has ended (amendment of
-   * 2026-12-09: opened again), so it is the link that work recorded; the page waits for the
-   * same before it reads the design (`settledForOpen`).
+   * 2026-12-09: opened again), so it is the link that work recorded; the
+   * page waits for the same before it reads the design (`settledForOpen`).
    */
   const ready: Promise<void> = linkedSettled(id)
     .then(() => ctx.projects.get(id))
@@ -403,13 +408,17 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
         // it is owed all the same.
         const unsaved = ctx.autosave.getState().status !== 'saved';
         await ctx.autosave.flush();
-        return sync.flush(unsaved);
+        const outcome = await sync.flush(unsaved);
+        await Promise.allSettled(linking);
+        return outcome;
       })();
       // The close write, and a load or write still running, can end after the
-      // page has gone: the next open of this design waits for them
-      // (amendment of 2026-12-09: opened again). A design known not to be linked, with
+      // page has gone: the next open of this design waits for them (amendment
+      // of 2026-12-09: opened again). A design known not to be linked, with
       // nothing running, leaves nothing to wait for.
-      if (!known || link !== undefined || !sync.idle()) closing = closingLinked(id, done);
+      if (!known || link !== undefined || !sync.idle() || linking.size > 0) {
+        closing = closingLinked(id, done);
+      }
       return done;
     },
     async adopt(next) {
@@ -427,28 +436,36 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
         await ctx.projects.link(id, next);
       });
     },
-    async linkNow() {
-      const file = linkedName(ctx.store.getState().doc.name);
-      await ready;
-      await ctx.autosave.flush();
-      try {
-        const folder = await writable(ctx.folders);
-        if (nameTaken(await folder.list(), file)) {
-          const message = `A file named ${file} is already there.`;
-          ctx.notify('error', message);
-          return { kind: 'error', file, message };
-        }
-        const outcome = await sync.link(file);
-        // The command ran once on purpose, so it says it worked (an export does).
-        if (outcome.kind === 'written') {
-          ctx.notify('success', `Saved ${file} to the linked folder.`);
-        }
-        return outcome;
-      } catch (error) {
-        const message = messageOf(error);
+    linkNow() {
+      const running = linkNow();
+      linking.add(running);
+      const done = () => void linking.delete(running);
+      void running.then(done, done);
+      return running;
+    },
+  };
+
+  async function linkNow(): Promise<LinkOutcome> {
+    const file = linkedName(ctx.store.getState().doc.name);
+    await ready;
+    await ctx.autosave.flush();
+    try {
+      const folder = await writable(ctx.folders);
+      if (nameTaken(await folder.list(), file)) {
+        const message = `A file named ${file} is already there.`;
         ctx.notify('error', message);
         return { kind: 'error', file, message };
       }
-    },
-  };
+      const outcome = await sync.link(file);
+      // The command ran once on purpose, so it says it worked (an export does).
+      if (outcome.kind === 'written') {
+        ctx.notify('success', `Saved ${file} to the linked folder.`);
+      }
+      return outcome;
+    } catch (error) {
+      const message = messageOf(error);
+      ctx.notify('error', message);
+      return { kind: 'error', file, message };
+    }
+  }
 }

@@ -693,8 +693,9 @@ does".
   `settledForOpen(id)` (`allSaved`, then `linkedSettled(id)`) before it reads
   the design or the index. The linked project's own read of the link, which the
   open check and every write wait for (`ready`), waits for `linkedSettled(id)`
-  too. A design known not to be linked, with nothing of its sync running,
-  registers nothing. Another design, the home screen (`allSaved` only) and a
+  too. The close's promise also waits for a "Save to Linked Folder" still on
+  its way to its turn. A design known not to be linked, with nothing of its
+  sync running and no Save to Linked Folder on its way, registers nothing. Another design, the home screen (`allSaved` only) and a
   design that is not linked don't wait.
 - **At most `LINKED_CLOSE_WAIT_MS` (10 s).** A step that never settles (a
   write hung on a network drive) must not keep the design shut. 10 s is the
