@@ -25,8 +25,8 @@ import {
 } from '@extrudo/storage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ToastOptions } from '../design-system';
-import type { FolderFile, LinkedFolders, Platform } from '../platform';
-import { openExternalFile } from './actions';
+import type { ExternalFiles, FolderFile, LinkedFolders, Platform } from '../platform';
+import { openExternalFile, saveProjectAs } from './actions';
 import {
   AUTOSAVE_DELAY,
   allSaved,
@@ -348,6 +348,49 @@ function heldFolder() {
   };
 }
 
+/**
+ * Paths outside the linked folder (desktop Save As…, `ExternalFiles`): every
+ * write is counted per path, and the next one can be held.
+ */
+function externalDisk() {
+  const disk = new Map<string, { bytes: Uint8Array; modified: number }>();
+  const writes: string[] = [];
+  let hold: ReturnType<typeof held> | undefined;
+  const files: ExternalFiles = {
+    write: async (path, bytes) => {
+      writes.push(path);
+      const gate = hold;
+      hold = undefined;
+      await gate?.promise;
+      const modified = (disk.get(path)?.modified ?? 0) + 1_000;
+      disk.set(path, { bytes, modified });
+      return { modified };
+    },
+    stat: async (path) => {
+      const entry = disk.get(path);
+      return entry && { modified: entry.modified };
+    },
+    read: async (path) => {
+      const entry = disk.get(path);
+      if (!entry) throw new Error(`${path} isn't there.`);
+      return entry;
+    },
+  };
+  return {
+    files,
+    disk,
+    /** The paths written, in order. */
+    writes,
+    /** Writes to `path` so far. */
+    count: (path: string) => writes.filter((w) => w === path).length,
+    /** The next write waits until the answer is called. */
+    holdNext: () => {
+      hold = held();
+      return hold.release;
+    },
+  };
+}
+
 /** A parameter: the mark a design carries in these tests (a restore keeps the design's name). */
 const mark = (name: string): Parameter => ({
   id: crypto.randomUUID() as ParameterId,
@@ -458,8 +501,10 @@ async function projectSetup({
   const notifications: { tone: string; text: string; options?: ToastOptions }[] = [];
   const saves: Promise<void>[] = [];
   let clock = 100_000;
+  const external = externalDisk();
   const project = createLinkedProject({
     folders: folder.folders,
+    externalFiles: external.files,
     projects,
     store,
     autosave,
@@ -491,6 +536,7 @@ async function projectSetup({
   return {
     id,
     folder,
+    external,
     projects,
     store,
     autosave,
@@ -686,7 +732,7 @@ describe('(b) Save As… during a running write-back', () => {
     await t.edit('edited');
     await vi.waitFor(() => expect(t.folder.waiting).toHaveLength(1));
     const saveAs: LinkedFile = { file: '/elsewhere/Copy.extrudo', modified: 7, external: true };
-    const adopting = t.project.adopt(saveAs);
+    const adopting = t.project.adopt(saveAs, t.autosave.lastStored());
     t.folder.holds.write = false;
     t.folder.releaseAll();
     await Promise.all([...t.saves, adopting]);
@@ -704,7 +750,7 @@ describe('(b) Save As… during a running write-back', () => {
     await t.edit('more');
     await vi.waitFor(() => expect(t.folder.waiting).toHaveLength(1));
     const saveAs: LinkedFile = { file: '/elsewhere/Copy.extrudo', modified: 7, external: true };
-    const adopting = t.project.adopt(saveAs);
+    const adopting = t.project.adopt(saveAs, t.autosave.lastStored());
     // Save As… waits for its turn behind the write; then the click.
     await settle();
     t.overwrite.run();
@@ -729,7 +775,7 @@ describe('Save As… after a failed write', () => {
     await writesDone(t);
     expect(t.texts(0)).toContain('The disk is full.');
     const saveAs: LinkedFile = { file: '/elsewhere/Copy.extrudo', modified: 7, external: true };
-    await t.project.adopt(saveAs);
+    await t.project.adopt(saveAs, t.autosave.lastStored());
     expect(await t.close()).toEqual({ kind: 'skipped' });
   });
 });
@@ -2119,5 +2165,263 @@ describe('after the cap: the new page writes nothing while the overtaken work ru
     await loaded(t);
     expect(await t.stored()).toEqual(['fromDisk']);
     expect((await t.projects.get(t.id))?.linked?.modified).toBe(99_999);
+  });
+});
+
+/** Where the tests' Save As… puts the new file. */
+const COPY = '/elsewhere/Copy.extrudo';
+
+/**
+ * Desktop Save As… as the app runs it (`saveProjectAs`): the dialog writes
+ * the bytes to `COPY` through the external disk (main writes them), after
+ * `dialog` (the user still at work while it is open). `linked: false` is a
+ * page with no linked project (`adopt` absent).
+ */
+function saveAs(
+  t: Awaited<ReturnType<typeof projectSetup>>,
+  { dialog, project = true }: { dialog?: () => Promise<void>; project?: boolean } = {},
+) {
+  const platform = {
+    projects: t.projects,
+    files: {
+      saveAs: async (blob: Blob) => {
+        await dialog?.();
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const { modified } = await t.external.files.write(COPY, bytes);
+        return { path: COPY, modified };
+      },
+    },
+  } as unknown as Platform;
+  return saveProjectAs(platform, t.id, {
+    autosave: t.autosave,
+    name: () => t.store.getState().doc.name,
+    adopt: project ? (link, exported) => t.project.adopt(link, exported) : undefined,
+  });
+}
+
+/** The marks of the design in the file Save As… made. */
+const inCopy = (t: Awaited<ReturnType<typeof projectSetup>>) => {
+  const entry = t.external.disk.get(COPY);
+  if (!entry) throw new Error('No copy.');
+  return marks(readArchive(entry.bytes).doc);
+};
+
+describe('Save As… with a write owed (ADR-0065, amendment of 2026-12-09: Save As…)', () => {
+  it('1. a throttled write waiting for the old file: the new file is written once, by Save As…, and the old file not again', async () => {
+    const t = await projectSetup();
+    t.passThrottle();
+    await t.edit('a');
+    await writesDone(t);
+    await t.edit('b');
+    await writesDone(t);
+    expect(t.timers.count()).toBe(1);
+    const old = t.file();
+    expect(await saveAs(t)).toBe('Copy.extrudo');
+    expect(inCopy(t)).toEqual(['a', 'b']);
+    // The throttled write fires, the throttle is up, the page closes.
+    t.timers.fire();
+    t.passThrottle();
+    await writesDone(t);
+    expect(await t.close()).toEqual({ kind: 'skipped' });
+    expect(t.external.count(COPY)).toBe(1);
+    expect(t.file()).toBe(old);
+    expect(t.project.link()?.file).toBe(COPY);
+    expect(t.texts(0)).not.toContain('Copy.extrudo changed on disk.');
+  });
+
+  it('1. a save during a running write to the old file (owed), Save As… while it runs: the old write ends first, its link does not land after the new one, and the new file is written once', async () => {
+    const t = await projectSetup();
+    t.passThrottle();
+    t.folder.holds.write = true;
+    await t.edit('a');
+    await vi.waitFor(() => expect(t.folder.waiting).toHaveLength(1));
+    // A save while that write runs: owed one trailing write.
+    await t.edit('b');
+    const saving = saveAs(t);
+    await vi.waitFor(() => expect(t.external.count(COPY)).toBe(1));
+    await settle();
+    t.folder.holds.write = false;
+    t.folder.releaseAll();
+    await saving;
+    t.timers.fire();
+    t.passThrottle();
+    t.timers.fire();
+    await writesDone(t);
+    expect(await t.close()).toEqual({ kind: 'skipped' });
+    expect(t.external.count(COPY)).toBe(1);
+    expect(inCopy(t)).toEqual(['a', 'b']);
+    // The old file got the write that ran (its archive built before 'b'), no more.
+    expect(t.onDisk()).toEqual(['a']);
+    expect(t.project.link()?.file).toBe(COPY);
+    expect((await t.projects.get(t.id))?.linked?.file).toBe(COPY);
+  });
+
+  it('1. a failed write to the old file: nothing is written after Save As…, the close included', async () => {
+    const t = await projectSetup();
+    t.passThrottle();
+    t.folder.fails.write = 1;
+    await t.edit('a');
+    await writesDone(t);
+    expect(t.texts(0)).toContain('The disk is full.');
+    const old = t.file();
+    await saveAs(t);
+    t.passThrottle();
+    t.timers.fire();
+    await writesDone(t);
+    expect(await t.close()).toEqual({ kind: 'skipped' });
+    expect(t.external.count(COPY)).toBe(1);
+    expect(t.file()).toBe(old);
+  });
+
+  it('2. an edit stored while the dialog is open (written to the old file then) is owed to the new file and reaches it', async () => {
+    const t = await projectSetup();
+    t.passThrottle();
+    await t.edit('a');
+    await writesDone(t);
+    t.passThrottle();
+    await saveAs(t, {
+      dialog: async () => {
+        // The user goes on while the dialog is open: autosave stores it, and
+        // its write-back goes to the old file, still the linked one.
+        await t.edit('during');
+        await writesDone(t);
+      },
+    });
+    expect(inCopy(t)).toEqual(['a']);
+    expect(t.onDisk()).toEqual(['a', 'during']);
+    // Owed, through the throttle (the old file's write was just now).
+    expect(t.timers.count()).toBe(1);
+    t.timers.fire();
+    await writesDone(t);
+    expect(t.external.count(COPY)).toBe(2);
+    expect(inCopy(t)).toEqual(['a', 'during']);
+    expect(await t.close()).toEqual({ kind: 'skipped' });
+    expect(t.texts(0)).toEqual(['Saved Bracket.extrudo to the linked folder.']);
+  });
+
+  it('2. an edit stored while the old file found a change on disk, during the dialog, is owed to the new file and reaches it at the close', async () => {
+    const t = await projectSetup();
+    t.passThrottle();
+    await saveAs(t, {
+      dialog: async () => {
+        t.folder.files.set('Bracket.extrudo', { bytes: theirs(), modified: 99_999 });
+        await t.edit('during');
+        await writesDone(t);
+      },
+    });
+    expect(t.texts(0)).toContain('Bracket.extrudo changed on disk.');
+    expect(inCopy(t)).toEqual([]);
+    expect((await t.close()).kind).toBe('written');
+    expect(t.external.count(COPY)).toBe(2);
+    expect(inCopy(t)).toEqual(['during']);
+    expect(t.onDisk()).toEqual(['fromDisk']);
+  });
+
+  it('2. an edit stored while Save As… waits for its turn behind a running write is written to the new file', async () => {
+    const t = await projectSetup();
+    t.passThrottle();
+    t.folder.holds.write = true;
+    await t.edit('a');
+    await vi.waitFor(() => expect(t.folder.waiting).toHaveLength(1));
+    const saving = saveAs(t);
+    await vi.waitFor(() => expect(t.external.count(COPY)).toBe(1));
+    await settle();
+    // Save As… waits for its turn; the user goes on.
+    await t.edit('meanwhile');
+    t.folder.holds.write = false;
+    t.folder.releaseAll();
+    await saving;
+    await writesDone(t);
+    t.passThrottle();
+    t.timers.fire();
+    await writesDone(t);
+    expect(t.external.count(COPY)).toBe(2);
+    expect(inCopy(t)).toEqual(['a', 'meanwhile']);
+    expect(t.onDisk()).toEqual(['a']);
+  });
+
+  it('3. an edit after Save As… is written to the new file once the throttle is up, not before, and an edit then the close writes it', async () => {
+    const t = await projectSetup();
+    t.passThrottle();
+    await t.edit('a');
+    await writesDone(t);
+    await saveAs(t);
+    // The throttle still counts from the old file's write.
+    await t.edit('after');
+    await writesDone(t);
+    expect(t.external.count(COPY)).toBe(1);
+    expect(t.timers.count()).toBe(1);
+    t.timers.fire();
+    await writesDone(t);
+    expect(t.external.count(COPY)).toBe(2);
+    expect(inCopy(t)).toEqual(['a', 'after']);
+    // An edit, then the close: the close writes it.
+    t.change('last');
+    expect((await t.close()).kind).toBe('written');
+    expect(t.external.count(COPY)).toBe(3);
+    expect(inCopy(t)).toEqual(['a', 'after', 'last']);
+    expect(t.onDisk()).toEqual(['a']);
+  });
+
+  it('3. an edit after Save As…, the throttle up, is written at once', async () => {
+    const t = await projectSetup();
+    t.passThrottle();
+    await t.edit('a');
+    await writesDone(t);
+    await saveAs(t);
+    t.passThrottle();
+    await t.edit('after');
+    await writesDone(t);
+    expect(t.external.count(COPY)).toBe(2);
+    expect(inCopy(t)).toEqual(['a', 'after']);
+  });
+
+  it('5. keeps what main does: Save As… on a design not linked links it, writes the new file once, and the next edit writes it', async () => {
+    const t = await projectSetup({ linked: false });
+    await t.edit('a');
+    await writesDone(t);
+    await saveAs(t);
+    expect(t.project.link()?.file).toBe(COPY);
+    expect((await t.projects.get(t.id))?.linked?.file).toBe(COPY);
+    expect(await t.close()).toEqual({ kind: 'skipped' });
+    expect(t.external.count(COPY)).toBe(1);
+    expect(t.folder.files.size).toBe(0);
+  });
+
+  it('5. keeps what main does: Save As… on a design not linked, then an edit: written to the new file', async () => {
+    const t = await projectSetup({ linked: false });
+    await saveAs(t);
+    t.passThrottle();
+    await t.edit('after');
+    await writesDone(t);
+    expect(t.external.count(COPY)).toBe(2);
+    expect(inCopy(t)).toEqual(['after']);
+  });
+
+  it('5. keeps what main does: Save As… where no linked project is open records the link in the index only', async () => {
+    const t = await projectSetup({ linked: false });
+    await t.edit('a');
+    expect(await saveAs(t, { project: false })).toBe('Copy.extrudo');
+    expect((await t.projects.get(t.id))?.linked).toMatchObject({ file: COPY, external: true });
+    expect(t.project.link()).toBeUndefined();
+    expect(t.external.count(COPY)).toBe(1);
+    expect(inCopy(t)).toEqual(['a']);
+  });
+
+  it('5. keeps what main does: a cancelled dialog changes nothing', async () => {
+    const t = await projectSetup();
+    const link = t.project.link();
+    const platform = {
+      projects: t.projects,
+      files: { saveAs: async () => undefined },
+    } as unknown as Platform;
+    expect(
+      await saveProjectAs(platform, t.id, {
+        autosave: t.autosave,
+        name: () => 'Bracket',
+        adopt: (l, exported) => t.project.adopt(l, exported),
+      }),
+    ).toBeUndefined();
+    expect(t.project.link()).toBe(link);
   });
 });

@@ -618,10 +618,8 @@ it relies on the load's own save reaching the sync before the load ends
   own save no longer reaches the sync (the app stopped listening), so, as
   before this amendment, nothing may be written, and the file keeps the
   design without the restore's change until the next edit.
-- Save As… while a write to the old file is owed (a throttled write waiting,
-  or a save during a running write): after the link moves, that write goes to
-  the new file, with the design Save As… just wrote there. Same cause (what
-  is owed survives a link change), a separate follow-up.
+- (Save As… while a write to the old file is owed wrote the new file once
+  more: covered by the amendment "Save As… with a write owed".)
 
 ## Amendment, 2026-12-09: the index entry, and a design opened again
 
@@ -785,3 +783,60 @@ design shut until a reload (only its linked-file work waits with no bound).
 - In development builds React's StrictMode runs `useLinkedFolder`'s cleanup
   once on the memoized linked project, so `close()` runs on a project the page
   keeps (as before this amendment); its close work registers like any other.
+
+## Amendment, 2026-12-09: Save As… with a write owed
+
+Desktop Save As… flushes autosave, exports the stored design, writes it to the
+path the user picked and links the design to it (`adopt`). What was owed to
+the old file (a save since the last write, a throttled write waiting) stayed
+owed after the link moved, so the sync wrote the same design to the new file
+a second time: the content was right, but the file the user had just made
+changed its date and a sync client uploaded it twice. And a design stored
+while the dialog was open was written to the old file (still the linked one)
+and then owed to nobody: the new file lacked it until the next edit. The tests
+in `apps/web/src/project/linkedRaces.test.ts` (section "Save As… with a write
+owed") fail on the code before this amendment, except those titled "keeps what
+main does".
+
+- **The new file holds the design Save As… exported.** Save As… runs in
+  `saveProjectAs` (`actions.ts`; `ProjectPage` only says the outcome), which
+  takes `Autosaver.lastStored()` after the flush and before the export, and
+  hands it to `adopt(link, exported)`. In `adopt`'s exclusive turn, when the
+  stored design is still that document, the linked project keeps it with the
+  new link (`holding`, the slot Load from disk fills), and `holds()` answers
+  for it as for a load: nothing is owed (a save owed to the old file, a
+  throttled write waiting, a failed write; a throttled write that fires
+  writes nothing), until autosave stores another design. The debt ends by
+  identity, so it comes back with the next design stored, whatever the
+  throttle and the close then do, as for any save.
+- **A design stored since the export is owed to the new file.** When the
+  stored design in `adopt`'s turn is not the exported one (an edit stored
+  while the dialog was open, while the write ran, or while `adopt` waited for
+  a running write), it counts as a save during that turn: one write after it,
+  through the throttle, to the new file. Also when that design's own
+  write-back already went to the old file, or found a change on disk there.
+  Comparing with whatever is stored when `adopt` runs would leave such an
+  edit out of the new file.
+- `exported` is `undefined` when autosave has stored nothing in this page
+  (nothing to owe then, apart from a failed `link(file)`, which `adopt`
+  forgets as before). A save that lands during the export (its delay passed
+  just then) makes the comparison owe one write the new file may already
+  have: never one too few.
+- Unchanged: a write to the old file running when `adopt` comes ends first,
+  and its link lands before the new one; a design with no linked project
+  records the link in the index only (`ProjectStore.link`); a design that was
+  not linked is linked by `adopt` as before; Load from disk's `holds`.
+
+**Rejected.** Clearing what the sync owes (`dirty`, the waiting write,
+`failed`) in `adopt`: an edit stored after the export would not reach the new
+file (the same reason the Load from disk amendment rejected it).
+
+**Not covered.**
+
+- The app's own changes after a recompute (`followBodyNames`,
+  `openGroupAtMarker`) store the design, so a Save As… right after an edit,
+  before the model has computed it, can be followed by one write of the new
+  file when the recompute names new bodies (as after a load). A thumbnail
+  stores no design and writes nothing: Save As…'s flush takes a pending one
+  before the export, and a later one is kept in the browser and reaches the
+  file with the next write.

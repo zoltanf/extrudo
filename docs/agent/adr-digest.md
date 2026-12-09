@@ -1658,7 +1658,7 @@ the name. **A restore keeps a "Before restoring" version unless
 `meta`, the name only for Load from disk); never go back to comparing a list of
 fields (it missed sheets, annotations, components, joints, configurations,
 groups, render, attachments). After a successful load nothing is owed until autosave
-stores another design. `LinkedProject.loaded` = the restored document and the
+stores another design. `LinkedProject.holding` = the restored document and the
 recorded link, set only after the link record succeeded **and only when
 `sameDesign(restored, archive doc)`** (everything but `id` and `meta`, keys
 sorted; the restore never lowers the annotation counter and normalizes groups,
@@ -1680,8 +1680,19 @@ edit saved in the stretch after the restore would wait for the next edit. Not
 coordinated: the app's own changes after a restore (`followBodyNames`,
 `openGroupAtMarker`) are written like edits; `ProjectStore.saveVersion` stores
 outside the autosaver, so `lastStored()` can be older than storage after a
-failed autosave; Save As… while a write to the old file is owed writes the new
-file once more.
+failed autosave.
+**Amendment (2026-12-09, Save As… with a write owed):** Save As… runs in
+`saveProjectAs` (`actions.ts`), which takes **`Autosaver.lastStored()` after
+the flush and before the export** and passes it to `adopt(link, exported)`.
+In `adopt`'s exclusive turn: stored design `=== exported` → `holding = {
+exported, new link }`, so `holds()` makes nothing owed to the new file (a save
+owed to the old one, a waiting throttled write, a failed write) until autosave
+stores another design; stored `!== exported` (an edit stored after the export,
+even one whose write-back went to the old file or met a change there) →
+`void sync.saved()` inside the turn: one owed write after it, through the
+throttle. Never compare with whatever is stored when `adopt` runs, never take
+`exported` after the dialog, and never clear the sync's owed state instead
+(the edit would miss the new file).
 **Amendment (2026-12-09, the index entry, and a design opened again):**
 **every read-and-put of one design's index entry runs under
 `extrudo:entry:<id>`** (`withEntry` in `project-store.ts`, through the store's
