@@ -76,7 +76,7 @@ export function createStoreProxy(api: ExtrudoApi): ProjectStore {
       const { value, notices } = await call<Noticed<ProjectSummary>>(
         'importFile',
         bytes,
-        ...(options?.saving ? [options.saving] : []),
+        ...(options?.saving === 'drops' ? ['drops'] : []),
       );
       for (const message of notices) options?.onNotice?.(message);
       return value;

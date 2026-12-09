@@ -2487,8 +2487,8 @@ const newer = () => {
 const NEWER_NOTICE = `This design was saved by a newer Extrudo (file format ${FORMAT_VERSION + 1}; this version reads ${FORMAT_VERSION}). 2 settings this version doesn't know were left out. Saving here loses them; reload to update Extrudo first if you need them.`;
 
 /** A project whose file another computer changed to `bytes`, with the conflict toast its open check gave. */
-async function changedTo(bytes: Uint8Array) {
-  const t = await projectSetup();
+async function changedTo(bytes: Uint8Array, options: Parameters<typeof projectSetup>[0] = {}) {
+  const t = await projectSetup(options);
   t.folder.files.set('Bracket.extrudo', { bytes, modified: 99_999 });
   await t.project.opened();
   const toast = t.notifications.at(-1);
@@ -2604,26 +2604,43 @@ describe('Load from disk says what reading the file left out (ADR-0065, amendmen
     expect(t.texts(t.told)).toEqual(["Couldn't load Bracket.extrudo: The file could not be read."]);
   });
 
-  it('5. a store that fails after the restore says only that', async () => {
+  it("5. a store that fails after the restore: the page holds the file's design, so it says that, then what was left out", async () => {
     const t = await changedTo(newer());
     t.fails.save = 1;
     t.load.run();
-    await vi.waitFor(() => expect(t.notifications.length).toBeGreaterThan(t.told));
+    await vi.waitFor(() => expect(t.notifications.length).toBe(t.told + 2));
     await writesDone(t);
     expect(t.texts(t.told)).toEqual([
       "Loaded Bracket.extrudo, but couldn't store it in this browser: The browser is out of storage space for this site.",
+      NEWER_NOTICE,
     ]);
   });
 
-  it('5. a link record that fails after the store says only that', async () => {
+  it("5. a link record that fails after the store: the page holds the file's design, so it says that, then what was left out", async () => {
     const t = await changedTo(newer());
     t.fails.link = 1;
     t.load.run();
-    await vi.waitFor(() => expect(t.notifications.length).toBeGreaterThan(t.told));
+    await vi.waitFor(() => expect(t.notifications.length).toBe(t.told + 2));
     await writesDone(t);
     expect(t.texts(t.told)).toEqual([
       "Loaded Bracket.extrudo, but couldn't record it as the linked file: The project index is locked.",
+      NEWER_NOTICE,
     ]);
+  });
+
+  it('5. a close during the restore: the closed page is told nothing of what was left out', async () => {
+    const t = await changedTo(newer());
+    // The restore keeps the design as a version first: held, the page closes.
+    t.change('unsaved');
+    t.holds.saveVersion = true;
+    t.load.run();
+    await vi.waitFor(() => expect(t.versionWaits).toHaveLength(1));
+    const closing = t.close();
+    t.holds.saveVersion = false;
+    t.releaseVersions();
+    await closing;
+    await writesDone(t);
+    expect(t.texts(t.told)).not.toContain(NEWER_NOTICE);
   });
 
   it('5. a load abandoned by a close during the read says nothing', async () => {
@@ -2668,5 +2685,132 @@ describe('a version saved while autosave is in error (ADR-0065, amendment of 202
     await saveVersion({ store: t.store, autosave: t.autosave, projects: t.projects }, 'Kept');
     expect((await t.close()).kind).toBe('written');
     expect(t.onDisk()).toEqual(['kept']);
+  });
+});
+
+describe("Load from disk of a file whose read left keys out, its design not the file's (ADR-0065, amendment of 2026-12-09: what reading the file left out)", () => {
+  it("2. this design's annotation counter was higher: nothing is written until an edit, whose write leaves the keys out", async () => {
+    const t = await changedTo(newer(), { local: { annotationCounter: 7 } });
+    const read = t.file();
+    t.passThrottle();
+    t.load.run();
+    await vi.waitFor(() =>
+      expect(t.texts(t.told)).toContain('Loaded Bracket.extrudo from the linked folder.'),
+    );
+    await writesDone(t);
+    // The restore kept this design's higher counter: not the file's design.
+    expect(t.store.getState().doc.annotationCounter).toBe(7);
+    expect(sameDesign(t.store.getState().doc, readArchive(read.bytes).doc)).toBe(false);
+    t.passThrottle();
+    t.timers.fire();
+    await writesDone(t);
+    expect(t.file()).toBe(read);
+    t.passThrottle();
+    await t.edit('mine');
+    await writesDone(t);
+    const written = readArchive(t.file().bytes);
+    expect(marks(written.doc)).toEqual(['fromDisk', 'mine']);
+    expect(written.doc.annotationCounter).toBe(7);
+    expect(written.dropped).toEqual([]);
+  });
+
+  it('2. the same, then a close with no edit: nothing is written', async () => {
+    const t = await changedTo(newer(), { local: { annotationCounter: 7 } });
+    const read = t.file();
+    t.load.run();
+    await vi.waitFor(() =>
+      expect(t.texts(t.told)).toContain('Loaded Bracket.extrudo from the linked folder.'),
+    );
+    await writesDone(t);
+    expect(await t.close()).toEqual({ kind: 'skipped' });
+    expect(t.file()).toBe(read);
+  });
+});
+
+describe('Save version and autosave errors after a quiet load (ADR-0065, amendment of 2026-12-09: what reading the file left out)', () => {
+  it('3b. keeps what main does: an edit autosave cannot store, then a close whose save still fails: nothing is written, the keys stay in the file', async () => {
+    const t = await changedTo(newer());
+    const read = t.file();
+    t.load.run();
+    await vi.waitFor(() =>
+      expect(t.texts(t.told)).toContain('Loaded Bracket.extrudo from the linked folder.'),
+    );
+    await writesDone(t);
+    t.fails.save = 10;
+    t.change('unstored');
+    await t.autosave.flush();
+    expect(t.autosave.getState().status).toBe('error');
+    expect(await t.close()).toEqual({ kind: 'skipped' });
+    await writesDone(t);
+    expect(t.file()).toBe(read);
+    expect(readArchive(t.file().bytes).dropped).toEqual(['parameters.0.tolerance', 'layers']);
+  });
+
+  it('3c. keeps what main does: Save version with nothing changed: still held, nothing is written, the close included', async () => {
+    const t = await changedTo(newer());
+    const read = t.file();
+    t.load.run();
+    await vi.waitFor(() =>
+      expect(t.texts(t.told)).toContain('Loaded Bracket.extrudo from the linked folder.'),
+    );
+    await writesDone(t);
+    await saveVersion({ store: t.store, autosave: t.autosave, projects: t.projects }, 'Kept');
+    expect(await t.projects.versions(t.id)).toHaveLength(2);
+    t.passThrottle();
+    t.timers.fire();
+    await writesDone(t);
+    expect(await t.close()).toEqual({ kind: 'skipped' });
+    expect(t.file()).toBe(read);
+  });
+});
+
+describe('Load from disk: a font missing (ADR-0065, amendment of 2026-12-09: what reading the file left out)', () => {
+  const FONT = new Uint8Array([0, 1, 0, 0, 9]);
+  const FONT_SHA = sha256Hex(FONT);
+  /** The file's design, naming the font; the archive carries none of its bytes. */
+  const naming = (name = 'Theirs') =>
+    ({
+      ...createDocument({ name }),
+      parameters: [mark('fromDisk')],
+      attachments: {
+        'font-1': {
+          name: 'Label',
+          fileName: 'Label.ttf',
+          mediaType: 'font/ttf',
+          sha256: FONT_SHA,
+          size: FONT.length,
+        },
+      },
+    }) as ExtrudoDocument;
+  const MISSING = '1 font is missing from the file; its texts show without letters.';
+
+  it('a font the loaded design names, held by neither the file nor this project: said after the load', async () => {
+    const t = await changedTo(writeArchive(naming()));
+    t.load.run();
+    await vi.waitFor(() => expect(t.notifications.length).toBe(t.told + 2));
+    expect(t.texts(t.told)).toEqual(['Loaded Bracket.extrudo from the linked folder.', MISSING]);
+  });
+
+  it('a font the file lacks but this project holds: nothing is said about it', async () => {
+    const t = await changedTo(writeArchive(naming()));
+    await t.projects.writeAttachment(t.id, FONT_SHA, FONT);
+    t.load.run();
+    await loaded(t);
+  });
+
+  it("a font only one of the file's versions names: the load takes no version, so nothing is said about it", async () => {
+    const version = {
+      summary: {
+        number: 1,
+        description: 'Older',
+        created: '2026-12-01T00:00:00.000Z',
+        name: 'Theirs',
+      },
+      doc: naming(),
+    };
+    const doc = { ...createDocument({ name: 'Theirs' }), parameters: [mark('fromDisk')] };
+    const t = await changedTo(writeArchive(doc, undefined, [version]));
+    t.load.run();
+    await loaded(t);
   });
 });

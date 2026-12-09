@@ -16,7 +16,7 @@ import type { Autosaver } from './autosave';
 
 export interface VersionContext {
   store: DocumentStore;
-  autosave: Pick<Autosaver, 'flush' | 'getState'>;
+  autosave: Pick<Autosaver, 'flush' | 'getState' | 'storeWith'>;
   projects: ProjectStore;
   /** Clock, for tests. */
   now?: () => string;
@@ -27,14 +27,17 @@ export const versionLabel = (v: Pick<VersionSummary, 'number'>) => `V${v.number}
 
 /**
  * Saves the design as it is now as its next version. Waits for autosave
- * first, so the two never write at once.
+ * first, then stores through it (`Autosaver.storeWith`), so the two never
+ * write at once and the autosaver knows the design the version's store wrote:
+ * a linked file holds the stored design only by that (ADR-0065, amendment of
+ * 2026-12-09: what reading the file left out).
  */
 export async function saveVersion(
   ctx: VersionContext,
   description: string,
 ): Promise<VersionSummary> {
   await ctx.autosave.flush();
-  return ctx.projects.saveVersion(ctx.store.getState().doc, description);
+  return ctx.autosave.storeWith((doc) => ctx.projects.saveVersion(doc, description));
 }
 
 /**

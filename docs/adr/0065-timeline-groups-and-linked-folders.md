@@ -615,7 +615,8 @@ it relies on the load's own save reaching the sync before the load ends
   the autosaver, so after a failed autosave and a successful "Save version"
   storage can hold a newer design than `lastStored()` says; a close whose
   flush also failed then skipped a write: covered by the amendment "what
-  reading the file left out", `holds()` is false while autosave is in error.)
+  reading the file left out", "Save version" stores through
+  `Autosaver.storeWith`.)
 - A close during a load whose restored design is not the file's: the load's
   own save no longer reaches the sync (the app stopped listening), so, as
   before this amendment, nothing may be written, and the file keeps the
@@ -910,17 +911,26 @@ before this amendment, the others keep what it does.
 
 **Decision.**
 
-- **Load from disk says what the read left out**, after its "Loaded …"
-  message: each of `loadNotice(archive, 'drops')` and
-  `attachmentNotices(archive)`, as an info toast with the lifetime an open's
-  notices have (`NOTICE_LIFETIME_MS`, now in `actions.ts`). `'drops'`, not
-  `'copy'`: the next write-back writes the design over the file, as a save
+- **Load from disk says what the read left out**, as info toasts with the
+  lifetime an open's notices have (`NOTICE_LIFETIME_MS`, now in
+  `actions.ts`): `loadNotice(archive, 'drops')`, the damaged files
+  (`damagedNotice`), and the fonts missing (`missingFontsNotice`). `'drops'`,
+  not `'copy'`: the next write-back writes the design over the file, as a save
   writes over a stored project. A file of a newer format with nothing left out
   says "Everything in it is known here. Saving here writes it in this
-  version's format.", as opening it does. Only a load that succeeded says it
-  (restored, stored, link recorded, not overtaken); a load that fails or is
-  abandoned says what it said before, and a file with nothing left out says
-  only "Loaded …".
+  version's format.", as opening it does. **The fonts are counted for the
+  load, not the archive**: `attachmentNotices` counts the fonts the archive's
+  document and its versions name that the archive lacks, but the load takes
+  only the document, into a project whose storage may hold the font by hash
+  already; so Load from disk counts the fonts the loaded document names that
+  neither the archive nor the project's storage holds.
+- **Said whenever the page now holds the file's design**: after "Loaded …",
+  and also after "Loaded …, but couldn't store it in this browser" and
+  "Loaded …, but couldn't record it as the linked file" (the design is on
+  screen; the conflict that follows offers Overwrite, which would write it
+  over the file). Not when the read or the restore failed ("Couldn't load
+  …"), nor for a page closed or overtaken by then. A file with nothing left
+  out says only what it said before.
 - **An open that links the design to the file it read says the same.**
   Opening a file from the linked folder (home screen, `openLinkedFile`, moved
   out of `LinkedFolderSection` into `actions.ts`) and the desktop's open of a
@@ -945,27 +955,45 @@ before this amendment, the others keep what it does.
   the user could read the notice and update Extrudo. Guarded by the test "3.
   keeps what main does: a file whose read left keys out takes no write the
   user didn't make".
-- **`holds()` is false while autosave is in error.** "Save version" flushes
-  autosave and then stores the design through `ProjectStore.saveVersion`'s
-  own save, not the autosaver, so `Autosaver.lastStored()` does not know that
-  store. When the flush succeeds that changes nothing: the version stores the
-  document autosave just stored (`holds()` is unchanged, and a version is no
-  change of design, so nothing is owed; it reaches the file with the next
-  write, as before). The "before restoring" version is such a save too, and
-  Load from disk's own `Autosaver.store()` follows it. But when autosave is
-  in error, the flush stores nothing and the version stores the newer
-  design: after a quiet load, `holds()` still compared the loaded document
-  with `lastStored()`, so a close whose flush also failed wrote nothing and
-  the file missed a design the browser held. The test "after a quiet Load
-  from disk: storage holds the version's design, so the close writes it to
-  the file" fails on the code before this amendment.
+- **For a file whose read left keys or sheet items out, the load's own save
+  is not owed even when the restored design is not the file's** (`holding` is
+  set when `sameDesign` or the read's `dropped` is not empty): the restore
+  keeps a higher annotation counter, normalizes groups and takes no blank
+  name, and a write for that would take the keys from the file at once, for
+  differences nothing of the user's made. They reach the file with the next
+  stored design. A file with nothing left out is unchanged: `sameDesign`
+  decides, and a restored design that differs is written once.
+- **"Save version" stores through the autosaver's knowledge
+  (`Autosaver.storeWith`).** It flushes autosave and then stores the design
+  through `ProjectStore.saveVersion`'s own save, which `lastStored()` did not
+  know. When the flush succeeds that changes nothing (the version stores the
+  document autosave just stored); when autosave is in error, the version
+  stores the newer design, and after a quiet load `holds()` still compared
+  the loaded document with `lastStored()`, so a close whose save also failed
+  wrote nothing and the file missed a design the browser held. Now
+  `saveVersion` calls `autosave.storeWith(doc => projects.saveVersion(doc,
+  …))`: after a save of the autosaver on its way, with the design as it is
+  then, and once that store resolves `lastStored()` is that document, unless
+  a save of the autosaver started meanwhile (which landed last is then not
+  known, so its document stays recorded: at worst one write too many). The
+  status is left as it is: an autosave in error stays in error and is tried
+  again. `holds()` answers by identity alone: a version saved with a newer
+  design makes the file owed that design (the close writes it); an autosave
+  error alone owes nothing. A version with nothing changed records the same
+  document, so a quiet load stays quiet; the "before restoring" version is
+  such a store, and Load from disk's own `Autosaver.store()` follows it.
 
 **Rejected.** Making `holding` false for a file whose read left keys out: the
 load's own save would then be owed, so the design without the keys would be
 written over the file right after the load, with no edit, before the user
-could read the notice and update Extrudo. Telling the autosaver about a
-version's store (`lastStored()` set by `saveVersion`): it races with an
-autosave running at the same time, for a case the status already tells.
+could read the notice and update Extrudo. `holds()` false while autosave is
+in error (tried first): storage full is the usual error, and after a quiet
+load of a newer file an edit autosave could not store made the close write
+the stored loaded design over the file, keys gone and format lowered,
+though nothing of the user's was stored. Storing the version as one of the
+autosaver's own saves (its queue): `flush`, a close and the home screen's
+`allSaved` would then wait for a version save, and a reopen waits for those;
+a version save held open deadlocked the reopen tests.
 
 **Notes.**
 
@@ -991,6 +1019,5 @@ autosave running at the same time, for a case the status already tells.
     next write puts them back (a change to how documents are read and
     written).
 - (`ProjectStore.saveVersion` storing outside the autosaver, from the
-  amendment "Load from disk takes the file's design": covered above for the
-  file; `lastStored()` can still be older than storage while autosave is in
-  error.)
+  amendment "Load from disk takes the file's design": covered above,
+  `Autosaver.storeWith`.)

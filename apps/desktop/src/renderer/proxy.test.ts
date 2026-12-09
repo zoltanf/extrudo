@@ -175,7 +175,8 @@ describe('the store proxy (ADR-0075 §3)', () => {
     const store = createStoreProxy(api);
     await store.importFile(new Blob([new Uint8Array([1])]));
     await store.importFile(new Blob([new Uint8Array([1])]), { saving: 'drops' });
-    expect(calls.map((c) => c.args.length)).toEqual([1, 2]);
+    await store.importFile(new Blob([new Uint8Array([1])]), { saving: 'copy' });
+    expect(calls.map((c) => c.args.length)).toEqual([1, 2, 1]);
     expect(calls[1]?.args[1]).toBe('drops');
   });
 

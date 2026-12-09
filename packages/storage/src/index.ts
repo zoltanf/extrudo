@@ -5,7 +5,9 @@
 export {
   type Archive,
   attachmentNotices,
+  damagedNotice,
   type Manifest,
+  missingFontsNotice,
   readArchive,
   writeArchive,
 } from './archive';

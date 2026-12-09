@@ -109,6 +109,8 @@ function memoryAutosaver(): Autosaver {
     flush: async () => {},
     store: async () => {},
     lastStored: () => undefined,
+    // Nothing is stored here, so no version either.
+    storeWith: <T,>(): Promise<T> => Promise.reject(new Error('This page stores nothing.')),
     retry: async () => {},
     dispose: () => {},
   });

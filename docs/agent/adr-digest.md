@@ -1739,26 +1739,32 @@ entry until it ends); a hung storage call under the entry lock holds up every
 later update of that entry, in every tab; a load overtaken during its store
 can store the loaded design after the new page read the old one; a delete
 whose folder removal throws has already removed its entry.
-**Amendment (2026-12-09, what reading the file left out):** after a
-successful Load from disk (restored, stored, link recorded, not overtaken),
-`loadNow` says **`loadNotice(archive, 'drops')` and `attachmentNotices(archive)`**
-as info toasts with `NOTICE_LIFETIME_MS` (`actions.ts`, shared with the open's
-notices), after "Loaded <file> from the linked folder."; never `'copy'` there
-(the next write-back writes over the file), never before the load succeeded,
-never at the open check or Overwrite. A file with nothing left out says only
-"Loaded …". Nothing keeps unknown keys: the quiet load still holds
-(`sameDesign` compares with the document as read, without the keys) and the
-first write after an edit leaves them out; never make `holding` false for
-such a file (the load's own save would write the file at once, without the
-keys; the brief's condition asking for it is deliberately not met). **An open
-that links the design to the file it read** (`openLinkedFile`, the home
-screen's linked folder; `openExternalFile` unless gzipped) passes
-`importFile(…, { saving: 'drops' })` (`ImportOptions`; over the desktop bridge
-an optional second argument, main takes only `'drops'`); a copy (Import…, an
-`.extrudo.gz`) keeps the default `'copy'`, "The file itself is unchanged.". **`holds()` is also false while
-autosave's status is `error`**: "Save version" stores outside the autosaver, so
-storage can then hold a design `lastStored()` does not know, which the close
-must write.
+**Amendment (2026-12-09, what reading the file left out):** `loadNow` says
+**`loadNotice(archive, 'drops')`, `damagedNotice(archive)` and
+`missingFontsNotice(n)`** as info toasts with `NOTICE_LIFETIME_MS`
+(`actions.ts`, shared with the open's notices), `n` = fonts the loaded
+document names that neither the archive nor the project's storage holds
+(never `attachmentNotices` there: it counts the versions' fonts and ignores
+storage). Said whenever the page holds the file's design: after "Loaded …",
+"… couldn't store it …" and "… couldn't record it …"; never after "Couldn't
+load", never for a closed or overtaken page (`sayLeftOut`), never at the open
+check or Overwrite; never `'copy'` there. **`holding` is set when
+`sameDesign` or `archive.dropped` is not empty**: for a file whose read left
+keys out the load's own save is never owed (it would write the file at once
+without them); with nothing left out `sameDesign` decides as before. The
+brief's condition that such a file not count as holding is deliberately not
+met. The first write after an edit leaves the keys out; nothing keeps them.
+**`saveVersion` stores through `Autosaver.storeWith`** (after a save on its
+way; records the document it stored as `lastStored()` unless an autosave
+save started meanwhile; leaves the status; not part of autosave's queue, so
+`flush`, closes and `allSaved` never wait for it); `holds()` is by identity
+alone, never by autosave's status (a full storage would make the close write
+the loaded design over the file). **An open that links the design to the
+file it read** (`openLinkedFile`, the home screen's linked folder;
+`openExternalFile` unless gzipped) passes `importFile(…, { saving: 'drops' })`
+(`ImportOptions`; the desktop proxy sends a second argument only for
+`'drops'`, main takes only `'drops'`); a copy (Import…, an `.extrudo.gz`)
+keeps the default `'copy'`, "The file itself is unchanged.".
 **2026-10-29:** in the kernel's booleans (`finishBoolean`: fuse, cut, common, split) a **simplified** one runs **on copies of both inputs** (the face merge, `UnifySameDomain`, changed sub-shapes shared with the live body in place, safe input mode or not) and **checks the merged result, falling back to the plain boolean built again from the inputs** when the merge broke it (faces on one cylinder came out unorientable); **never `SetNonDestructive(true)`** on a boolean (a fillet after such a cut ran forever); the recompute engine's **`#checkSound`** refuses a feature whose fresh body fails `Kernel.isValid` or has no face ("The <feature> made a broken body …", "… an empty body …"), releases its handles and keeps the bodies before it, so **no evaluator ever gets a broken body** (a body read from a file is kept with a warning instead: `keepsBrokenBodies`, set only by the import feature); `Kernel.brokenSolidForTests` / the `test-broken`, `test-empty` and `test-broken-kept` features exist for those tests only. **2026-11-04 (#181):** after the merge, an open arc the merge rebuilt gets its input edge's circle back (same arc and direction, input 0 first) when all its faces are planar (`keepInputCircles`, between `SimplifyResult` and the validity check), so an extrude of several profiles is parametrized like its sketch and a later join merges its cylinders; never leave a merged arc on OCCT's new circle. **2026-11-06:** `finishBoolean` counts the overlaps a boolean **missed** (`missedOverlaps`: solids only, per solid of the tool that **met** the target in the pave filler's interference table; a suspect is a cut wall the result lacks, a fuse tool swallowed or left apart, an empty common; it counts only if a point 1e-2 mm inside the tool (not closer: near-coincident pockets leave micrometre slivers) classifies inside the target, outside for a swallowed one) and, when > 0, **builds the boolean once more with fuzzy value 1e-4** (`TOUCH`; 1e-6 and 1e-5 came out wrong or invalid); the retry is kept only if valid and missing fewer, and its history names the result. Operands with no contact, and tools that only touch, never retry; never detect it by volume (as slow as the boolean), by `IsDeleted` (false for untouched tool faces), by OCCT's alerts (none in the f3d case) or on the whole result (an extrude's compound tool hides a missed prism behind one that cut). **2026-11-10:** a **fuse** whose tool solid comes out as a solid of its own (`strandedTools`: a result solid made only of that tool solid's faces, the solid **met nothing** in the interference table — one that met along an edge or line stays apart at any fuzzy value — boxes within, exact distance ≤ `kTouch`) gets the same single retry; kept if valid and missing no more with fewer solids. **`kTouch` (facade, 1e-4) and `TOUCH` (`features/operation.ts`) must stay equal** (`join-gap.test.ts` joins at 0.9 × `TOUCH`); both retries use `kTouch`. Cut and common need nothing in that band (the tool is apart).
 
 ADR-0066 (P4-06, slice 1) added **drawings into a sketch**: `@extrudo/io`
