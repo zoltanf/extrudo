@@ -171,6 +171,8 @@ export interface LinkSync {
    * wait for itself. A save during `fn` is owed one write after it.
    */
   exclusive<T>(fn: () => Promise<T>): Promise<T>;
+  /** Whether no turn is queued or running (a write, the check, `link`, `exclusive` work). */
+  idle(): boolean;
 }
 
 export function createLinkSync(ctx: LinkContext): LinkSync {
@@ -369,6 +371,7 @@ export function createLinkSync(ctx: LinkContext): LinkSync {
         return (link && (await blocked(link))) ?? { kind: 'skipped' };
       }),
     exclusive: turn,
+    idle: () => busy === 0,
   };
 }
 

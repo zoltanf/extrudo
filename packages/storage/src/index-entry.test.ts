@@ -14,7 +14,7 @@ import { createDocument, type DocumentId, type ExtrudoDocument } from '@extrudo/
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { webLock } from './browser';
-import { memoryFiles } from './files';
+import { type FileStore, memoryFiles } from './files';
 import { idbFiles, idbIndex, memoryIndex, openDatabase, type ProjectIndex } from './idb';
 import { nodeFiles } from './node/fs-files';
 import { nodeIndex } from './node/fs-index';
@@ -110,7 +110,7 @@ async function makeStore(kind: Kind) {
     return new Date(clock).toISOString();
   };
   let index: ProjectIndex;
-  let files: ReturnType<typeof memoryFiles>;
+  let files: FileStore;
   let lock: ReturnType<typeof webLock> | undefined;
   if (kind === 'memory') {
     index = memoryIndex();

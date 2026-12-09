@@ -23,6 +23,7 @@ import type { ToastOptions } from '../design-system';
 import type { ExternalFiles, FolderLink, LinkedFolders } from '../platform';
 import { describeError } from './actions';
 import type { Autosaver } from './autosave';
+import { closingLinked, linkedSettled } from './linkedClosing';
 import {
   createLinkSync,
   type LinkContext,
@@ -130,17 +131,31 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
    * stores it.
    */
   let loaded: { doc: ExtrudoDocument; link: LinkedFile } | undefined;
+  /** Whether the link has been read from the index. */
+  let known = false;
+  /**
+   * Set at the close when it leaves linked work running: whether a later page
+   * of this design opened without waiting for it (`linkedClosing`).
+   */
+  let closing: { overtaken(): boolean } | undefined;
+  const overtaken = () => closing?.overtaken() ?? false;
   /**
    * The link is in the project index, not the document (ADR-0065 §3), so it is
    * read when the project opens. A write waits for it: the first autosave must
-   * not be the one that finds no link and does nothing.
+   * not be the one that finds no link and does nothing. Read only once the
+   * linked work of this design's closed pages has ended (amendment of
+   * 2026-12-10), so it is the link that work recorded; the page waits for the
+   * same before it reads the design (`settledForOpen`).
    */
-  const ready: Promise<void> = ctx.projects
-    .get(id)
+  const ready: Promise<void> = linkedSettled(id)
+    .then(() => ctx.projects.get(id))
     .then((summary) => {
       link ??= summary?.linked;
     })
-    .catch(() => {});
+    .catch(() => {})
+    .finally(() => {
+      known = true;
+    });
 
   /** Whether the current link is to a real path main issued (P6-01 slice 2). */
   const isExternal = () => link?.external === true;
@@ -268,6 +283,11 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       await ctx.restore({ ...archive.doc, id }, current.file);
       doc = ctx.store.getState().doc;
       file = archive.doc;
+      // Closed meanwhile, and the design opened again without waiting for
+      // this load (it ran past `LINKED_CLOSE_WAIT_MS`): that page read the
+      // design and the link as they were, so neither changes now. Only the
+      // closed page's own design was restored.
+      if (overtaken()) return;
     } catch (error) {
       ctx.notify('error', `Couldn't load ${current.file}: ${describeError(error)}`);
       return;
@@ -298,6 +318,9 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       );
       return;
     }
+    // Overtaken during the store (see above): the page opened meanwhile has
+    // the link as it was, and keeps it, so it still finds the change.
+    if (overtaken()) return;
     try {
       // The file as read is now ours, so the next edit's write-back writes it
       // rather than finding the same change again. The index first, so here the link in
@@ -371,15 +394,23 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       await ready;
       await sync.saved();
     },
-    async close(): Promise<LinkOutcome> {
+    close(): Promise<LinkOutcome> {
       closed = true;
-      await ready;
-      // The app stops listening to autosave before it closes the project
-      // (`useLinkedFolder`), so a design autosave stores now reports no save:
-      // it is owed all the same.
-      const unsaved = ctx.autosave.getState().status !== 'saved';
-      await ctx.autosave.flush();
-      return sync.flush(unsaved);
+      const done = (async () => {
+        await ready;
+        // The app stops listening to autosave before it closes the project
+        // (`useLinkedFolder`), so a design autosave stores now reports no save:
+        // it is owed all the same.
+        const unsaved = ctx.autosave.getState().status !== 'saved';
+        await ctx.autosave.flush();
+        return sync.flush(unsaved);
+      })();
+      // The close write, and a load or write still running, can end after the
+      // page has gone: the next open of this design waits for them
+      // (amendment of 2026-12-10). A design known not to be linked, with
+      // nothing running, leaves nothing to wait for.
+      if (!known || link !== undefined || !sync.idle()) closing = closingLinked(id, done);
+      return done;
     },
     async adopt(next) {
       await ready;

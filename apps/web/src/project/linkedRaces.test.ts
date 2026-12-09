@@ -27,7 +27,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ToastOptions } from '../design-system';
 import type { FolderFile, LinkedFolders, Platform } from '../platform';
 import { openExternalFile } from './actions';
-import { AUTOSAVE_DELAY, closeAutosaver, createAutosaver, modelSettled } from './autosave';
+import {
+  AUTOSAVE_DELAY,
+  allSaved,
+  closeAutosaver,
+  createAutosaver,
+  modelSettled,
+} from './autosave';
+import {
+  LINKED_CLOSE_WAIT_MS,
+  linkedClosing,
+  linkedSettled,
+  settledForOpen,
+} from './linkedClosing';
 import { createLinkedProject } from './linkedFolder';
 import { createLinkSync, type LinkContext, type LinkOutcome, type LinkTimer } from './linkedSync';
 import { restoreDocument, sameDesign } from './versions';
@@ -357,7 +369,13 @@ const marks = (doc: ExtrudoDocument) => doc.parameters.map((p) => p.name);
  * saves can be slowed, its version saves held, and its saves and link records
  * made to fail.
  */
-async function projectSetup({ local = {} }: { local?: Partial<ExtrudoDocument> } = {}) {
+async function projectSetup({
+  local = {},
+  linked = true,
+}: {
+  local?: Partial<ExtrudoDocument>;
+  linked?: boolean;
+} = {}) {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const folder = heldFolder();
   const memory = memoryProjectStore();
@@ -462,7 +480,7 @@ async function projectSetup({ local = {} }: { local?: Partial<ExtrudoDocument> }
     delete idle.requestIdleCallback;
     delete idle.cancelIdleCallback;
   });
-  await project.linkNow();
+  if (linked) await project.linkNow();
   const change = (name: string) =>
     store.getState().dispatch(addParameter({ parameter: mark(name) }));
   const file = () => {
@@ -533,6 +551,64 @@ async function projectSetup({ local = {} }: { local?: Partial<ExtrudoDocument> }
       closeAutosaver(autosave);
       unsubscribe();
       return project.close();
+    },
+    /**
+     * The design opens again in a new page, as the app opens it: what
+     * `ProjectPage` waits for before it reads the stored design, then the
+     * linked project `useLinkedFolder` makes (it reads the link from the
+     * index), then its open check. `afterRead` runs between the read of the
+     * design and the linked project, where the app renders.
+     */
+    reopen: async (options: { afterRead?: () => Promise<void> } = {}) => {
+      await settledForOpen(id);
+      const doc = await projects.load(id);
+      await options.afterRead?.();
+      const store2 = createDocumentStore(doc);
+      const autosave2 = createAutosaver({
+        store: store2,
+        projects,
+        thumbnail: async () => new Blob(['png']),
+        thumbnailReady: () => true,
+      });
+      const notifications2: { tone: string; text: string; options?: ToastOptions }[] = [];
+      const saves2: Promise<void>[] = [];
+      const project2 = createLinkedProject({
+        folders: folder.folders,
+        projects,
+        store: store2,
+        autosave: autosave2,
+        notify: (tone, text, options) => notifications2.push({ tone, text, options }),
+        restore: async (doc, label) => {
+          await restoreDocument({ store: store2, autosave: autosave2, projects }, doc, label);
+        },
+        now: () => clock,
+        timer: fakeTimer().timer,
+      });
+      const unsubscribe2 = autosave2.subscribe((state, previous) => {
+        if (state.status === 'saved' && previous.status !== 'saved') {
+          saves2.push(project2.afterSave());
+        }
+      });
+      cleanups.push(() => {
+        unsubscribe2();
+        autosave2.dispose();
+      });
+      await project2.opened();
+      return {
+        project: project2,
+        notifications: notifications2,
+        texts: () => notifications2.map((n) => n.text),
+        design: () => marks(store2.getState().doc),
+        /** A change autosave saved, the throttle up: its write-back is done when this resolves. */
+        edit: async (name: string) => {
+          clock += 20_000;
+          store2.getState().dispatch(addParameter({ parameter: mark(name) }));
+          await autosave2.flush();
+          await settle();
+          await Promise.all(saves2);
+          await settle();
+        },
+      };
     },
   };
 }
@@ -1593,5 +1669,219 @@ describe('hard conditions (amendment of 2026-12-09)', () => {
     expect(await t.sync.saved()).toMatchObject({ kind: 'conflict' });
     expect(t.onDiskCalls()).toBe(2);
     expect(t.written).toEqual([]);
+  });
+});
+
+describe('a design opened again while its linked close work runs (ADR-0065, amendment of 2026-12-10)', () => {
+  it('1. reopened during the close write: the new page has the link that write recorded, and its next save writes with no message', async () => {
+    const t = await projectSetup();
+    t.change('closing');
+    t.folder.holds.write = true;
+    const closing = t.close();
+    await vi.waitFor(() => expect(t.folder.waiting).toHaveLength(1));
+    let opened = false;
+    const opening = t.reopen().finally(() => {
+      opened = true;
+    });
+    await t.wait(1_000);
+    // 5. The open waits as long as the close write runs, and no longer.
+    expect(opened).toBe(false);
+    t.folder.holds.write = false;
+    t.folder.releaseAll();
+    expect(await closing).toMatchObject({ kind: 'written' });
+    const page = await opening;
+    expect(page.project.link()).toEqual((await t.projects.get(t.id))?.linked);
+    expect(page.design()).toEqual(['closing']);
+    await page.edit('again');
+    expect(page.texts()).toEqual([]);
+    expect(t.onDisk()).toEqual(['closing', 'again']);
+  });
+
+  it('2. reopened during a load: the new page holds the loaded design and its link, never the old design with the new link', async () => {
+    const t = await conflicted();
+    t.holds.saveVersion = true;
+    t.load.run();
+    await vi.waitFor(() => expect(t.versionWaits).toHaveLength(1));
+    const closing = t.close();
+    const loadDone = async () => {
+      t.holds.saveVersion = false;
+      t.releaseVersions();
+      await vi.waitFor(() =>
+        expect(t.texts(t.told)).toContain('Loaded Bracket.extrudo from the linked folder.'),
+      );
+    };
+    // The app renders between the read of the design and the linked project.
+    const opening = t.reopen({ afterRead: loadDone });
+    await settle();
+    await loadDone();
+    await closing;
+    const page = await opening;
+    const stored = (await t.projects.get(t.id))?.linked;
+    expect(page.design()).toEqual(['fromDisk']);
+    expect(page.project.link()).toEqual(stored);
+    expect(stored?.modified).toBe(99_999);
+    expect(page.texts()).toEqual([]);
+    await page.edit('again');
+    expect(page.texts()).toEqual([]);
+    expect(t.onDisk()).toEqual(['fromDisk', 'again']);
+  });
+
+  it('2. keeps what main does: reopened after a load abandoned at the close (during the read): the old design, the old link, and the change reported', async () => {
+    const t = await conflicted();
+    t.folder.holds.read = true;
+    t.load.run();
+    await vi.waitFor(() => expect(t.folder.waiting).toHaveLength(1));
+    const closing = t.close();
+    const opening = t.reopen();
+    await settle();
+    t.folder.holds.read = false;
+    t.folder.releaseAll();
+    await closing;
+    const page = await opening;
+    expect(page.design()).toEqual(['mine']);
+    expect(page.project.link()).toEqual(t.link0);
+    expect(page.texts()).toEqual(['Bracket.extrudo changed on disk.']);
+    expect(t.file().modified).toBe(99_999);
+  });
+});
+
+describe('opening again: a step that never settles, and what does not wait (ADR-0065, amendment of 2026-12-10)', () => {
+  it(`3. a close write that never settles: the design opens after ${LINKED_CLOSE_WAIT_MS / 1000} s; when that write lands, the next save says "changed on disk" and writes nothing`, async () => {
+    const t = await projectSetup();
+    t.change('closing');
+    t.folder.holds.write = true;
+    void t.close();
+    await vi.waitFor(() => expect(t.folder.waiting).toHaveLength(1));
+    const before = t.file();
+    let opened = false;
+    const opening = t.reopen().finally(() => {
+      opened = true;
+    });
+    await t.wait(LINKED_CLOSE_WAIT_MS - 100);
+    expect(opened).toBe(false);
+    await t.wait(200);
+    const page = await opening;
+    expect(page.design()).toEqual(['closing']);
+    expect(page.project.link()?.modified).toBe(before.modified);
+    expect(page.texts()).toEqual([]);
+    // The hung write lands at last.
+    t.folder.holds.write = false;
+    t.folder.releaseAll();
+    await settle();
+    expect(t.onDisk()).toEqual(['closing']);
+    await page.edit('again');
+    expect(page.texts()).toEqual(['Bracket.extrudo changed on disk.']);
+    expect(t.onDisk()).toEqual(['closing']);
+  });
+
+  it(`3. a load that never settles: the design opens after ${LINKED_CLOSE_WAIT_MS / 1000} s with the old design and the old link, the change reported; the load, overtaken, stores and links nothing, and nothing is written`, async () => {
+    const t = await conflicted();
+    t.holds.saveVersion = true;
+    t.load.run();
+    await vi.waitFor(() => expect(t.versionWaits).toHaveLength(1));
+    void t.close();
+    // The load goes on once the open has read the design, before it reads the link.
+    const opening = t.reopen({
+      afterRead: async () => {
+        t.holds.saveVersion = false;
+        t.releaseVersions();
+        await settle();
+      },
+    });
+    await t.wait(LINKED_CLOSE_WAIT_MS + 100);
+    const page = await opening;
+    expect(page.design()).toEqual(['mine']);
+    expect(page.project.link()).toEqual(t.link0);
+    expect((await t.projects.get(t.id))?.linked).toEqual(t.link0);
+    expect(await t.stored()).toEqual(['mine']);
+    expect(page.texts()).toEqual(['Bracket.extrudo changed on disk.']);
+    expect(t.texts(t.told)).toEqual([]);
+    await page.edit('again');
+    expect(t.file().modified).toBe(99_999);
+    expect(t.onDisk()).toEqual(['fromDisk']);
+  });
+
+  it("4. keeps what main does: another design opens at once while this one's close write runs", async () => {
+    const t = await projectSetup();
+    t.change('closing');
+    t.folder.holds.write = true;
+    void t.close();
+    await vi.waitFor(() => expect(t.folder.waiting).toHaveLength(1));
+    let other = false;
+    void settledForOpen(createDocument({ name: 'Other' }).id).then(() => {
+      other = true;
+    });
+    await settle();
+    expect(other).toBe(true);
+    t.folder.holds.write = false;
+    t.folder.releaseAll();
+  });
+
+  it("4. keeps what main does: the home screen (`allSaved`) does not wait for a design's close write", async () => {
+    const t = await projectSetup();
+    t.change('closing');
+    t.folder.holds.write = true;
+    void t.close();
+    await vi.waitFor(() => expect(t.folder.waiting).toHaveLength(1));
+    let home = false;
+    void allSaved().then(() => {
+      home = true;
+    });
+    await settle();
+    expect(home).toBe(true);
+    t.folder.holds.write = false;
+    t.folder.releaseAll();
+  });
+
+  it('4. keeps what main does: a design that is not linked leaves nothing to wait for at its close', async () => {
+    const t = await projectSetup({ linked: false });
+    await settle();
+    expect(t.project.link()).toBeUndefined();
+    void t.close();
+    expect(linkedClosing(t.id)).toBe(false);
+    let opened = false;
+    void linkedSettled(t.id).then(() => {
+      opened = true;
+    });
+    await Promise.resolve();
+    expect(opened).toBe(true);
+  });
+
+  it('the open check waits too: a linked project made while the close write runs reads the link that write recorded, and finds no change', async () => {
+    const t = await projectSetup();
+    t.change('closing');
+    t.folder.holds.write = true;
+    const closing = t.close();
+    await vi.waitFor(() => expect(t.folder.waiting).toHaveLength(1));
+    // Not through the page's wait: the linked project's own read of the link waits.
+    const notes: string[] = [];
+    const store2 = createDocumentStore(await t.projects.load(t.id));
+    const autosave2 = createAutosaver({ store: store2, projects: t.projects });
+    cleanups.push(() => autosave2.dispose());
+    const project2 = createLinkedProject({
+      folders: t.folder.folders,
+      projects: t.projects,
+      store: store2,
+      autosave: autosave2,
+      notify: (_tone, text) => notes.push(text),
+      restore: async () => {},
+      timer: fakeTimer().timer,
+    });
+    const checking = project2.opened();
+    await settle();
+    t.folder.holds.write = false;
+    t.folder.releaseAll();
+    await closing;
+    await checking;
+    expect(project2.link()).toEqual((await t.projects.get(t.id))?.linked);
+    expect(notes).toEqual([]);
+  });
+
+  it('5. keeps what main does: with no close work running, a design opens without waiting', async () => {
+    const t = await projectSetup();
+    expect(linkedClosing(t.id)).toBe(false);
+    const page = await t.reopen();
+    expect(page.design()).toEqual([]);
+    expect(page.texts()).toEqual([]);
   });
 });
