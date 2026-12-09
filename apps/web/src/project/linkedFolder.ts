@@ -1,8 +1,9 @@
 /**
  * A linked project's end of the linked folder (FR-PRJ-06, P4-09, ADR-0065
  * §3): the browser's copy stays primary and this file is written beside it —
- * after each autosave (throttled, see `linkedSync`), when the project closes,
- * and once for the first time from the "Save to Linked Folder" command.
+ * after each autosave (throttled, see `linkedSync`), once more when the
+ * project closes if the file is owed anything, and once for the first time
+ * from the "Save to Linked Folder" command.
  *
  * Not React: the two answers a conflict toast offers are clicked from the
  * notification store, long after the render that made the toast, so what the
@@ -43,8 +44,11 @@ export interface LinkedContext {
   externalFiles?: ExternalFiles;
   projects: ProjectStore;
   store: DocumentStore;
-  /** The browser's own save, flushed before the file is written so the two agree. */
-  autosave: Pick<Autosaver, 'flush'>;
+  /**
+   * The browser's own save, flushed before the file is written so the two
+   * agree; Load from disk stores the loaded design through it (`store`).
+   */
+  autosave: Pick<Autosaver, 'flush' | 'getState' | 'store'>;
   /** The link in the project index, as the app read it while opening. */
   link?: LinkedFile;
   /** Says something to the user. */
@@ -67,7 +71,11 @@ export interface LinkedProject {
   opened(): Promise<void>;
   /** Called after each successful autosave; writes at most once every 10 s. */
   afterSave(): Promise<void>;
-  /** A last write, whatever the throttle says (the project is closing). */
+  /**
+   * The project is closing: one last write, whatever the throttle says, if
+   * the file is owed anything (see `LinkSync.flush`); after it, saves and a
+   * conflict toast's buttons do nothing.
+   */
   close(): Promise<LinkOutcome>;
   /**
    * Links the open project to a file written elsewhere (desktop Save As…), in
@@ -109,6 +117,8 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
    * tries again) says it once, not a toast per save; a written file clears it.
    */
   let lastError: string | undefined;
+  /** The project closed: a conflict toast's buttons no longer act on it. */
+  let closed = false;
   /**
    * The link is in the project index, not the document (ADR-0065 §3), so it is
    * read when the project opens. A write waits for it: the first autosave must
@@ -172,7 +182,7 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
   } satisfies LinkContext);
 
   /** A conflict only matters while the file is still linked and still differs. */
-  const applies = () => conflict !== undefined && link?.file === conflict?.file;
+  const applies = () => !closed && conflict !== undefined && link?.file === conflict?.file;
 
   /** What an outcome means to the user: a conflict with two answers, or a message. */
   function say(outcome: LinkOutcome): LinkOutcome {
@@ -195,21 +205,29 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       lastError = outcome.message;
     } else if (outcome.kind === 'written') {
       lastError = undefined;
+      // The file now holds this design: a conflict toast still up (one a
+      // write found while Overwrite waited for its turn) no longer applies.
+      conflict = undefined;
     }
     return outcome;
   }
 
-  /** Puts the file's document into the design, one undo step (ADR-0065 §3). */
-  const loadFromDisk = async (): Promise<void> => {
+  /**
+   * Puts the file's document into the design, one undo step (ADR-0065 §3).
+   * Exclusive: a write-back that comes meanwhile (the restore's own save among
+   * them) waits until the link is on the loaded file (amendment of 2026-12-09).
+   */
+  const loadFromDisk = (): Promise<void> => sync.exclusive(loadNow);
+  const loadNow = async (): Promise<void> => {
     const current = conflict;
     if (!current || !applies()) return;
     conflict = undefined;
+    let read: { modified: number; sha256: string };
     try {
       const { bytes, modified } = await readFile(current.file);
-      // Hashed before the restore, so the link follows the restore with no
-      // await in between: autosave saves the restored design a moment later,
-      // and its write-back must find the link already on the loaded file.
-      const fileHash = await sha256HexAsync(bytes);
+      // No write-back runs until the link is on the loaded file: this is an
+      // exclusive turn, which every write waits for.
+      read = { modified, sha256: await sha256HexAsync(bytes) };
       const archive = readArchive(bytes);
       // The bytes before the document that names them (ADR-0061 §2), so
       // their total is checked first.
@@ -219,38 +237,87 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
           await ctx.projects.writeAttachment(id, sha256, file);
         }
       }
+      // Closed meanwhile (during the read): the design is not restored or
+      // stored and the link stays, so the next open's check finds the change
+      // again. Only the file's attachments are in storage by now, named by
+      // nothing.
+      if (closed) return;
       // A whole document in one undo step: end whatever holds a transaction.
       endBeforeRestore();
       await ctx.restore({ ...archive.doc, id }, current.file);
-      // The file as read is now ours, so the next save writes it rather than
-      // finding the same change again.
-      link = {
-        file: current.file,
-        modified,
-        sha256: fileHash,
-        ...(link?.external ? { external: true as const } : {}),
-      };
-      await ctx.projects.link(id, link);
-      ctx.notify('success', `Loaded ${current.file} from the linked folder.`);
     } catch (error) {
       ctx.notify('error', `Couldn't load ${current.file}: ${describeError(error)}`);
+      return;
     }
+    try {
+      // The stored design is the loaded one before the link moves to the
+      // file: the restore may have stored the design as it was (keeping it as
+      // a version flushes autosave), autosave would store the loaded one only
+      // after its delay, and a write-back owed by a save during this turn, or
+      // a close's, builds its archive from the stored design. Through
+      // autosave's own path, so no save of it lands after this one, and with
+      // no forced thumbnail: the model hasn't computed the loaded design yet.
+      await ctx.autosave.store();
+    } catch (error) {
+      // On screen but not stored: the link stays, so the next write finds the
+      // change again rather than writing the old stored design over the file.
+      ctx.notify(
+        'error',
+        `Loaded ${current.file}, but couldn't store it in this browser: ${describeError(error)}`,
+      );
+      return;
+    }
+    try {
+      // The file as read is now ours, so the next save writes it rather than
+      // finding the same change again. The index first, so here the link in
+      // memory never runs ahead of it.
+      const next: LinkedFile = {
+        file: current.file,
+        ...read,
+        ...(link?.external ? { external: true as const } : {}),
+      };
+      await ctx.projects.link(id, next);
+      link = next;
+    } catch (error) {
+      // Loaded and stored, but still linked as before: the next write finds
+      // the change again.
+      ctx.notify(
+        'error',
+        `Loaded ${current.file}, but couldn't record it as the linked file: ${describeError(error)}`,
+      );
+      return;
+    }
+    ctx.notify('success', `Loaded ${current.file} from the linked folder.`);
   };
 
   /** Takes the file as it is now and writes over it. */
   const overwrite = async (): Promise<void> => {
     const current = conflict;
     if (!current || !applies()) return;
+    // The buttons are spent at the click.
     conflict = undefined;
+    const clickedOn = link;
     // The file as it is on disk is what we take over, so the write doesn't see
-    // its own change as someone else's.
-    link = {
-      file: current.file,
-      modified: current.onDisk,
-      ...(link?.external ? { external: true as const } : {}),
-    };
-    await ctx.projects.link(id, link);
-    await sync.flush();
+    // its own change as someone else's. Only if the project is still linked
+    // as it was at the click: a Save As… or a close that came first wins.
+    try {
+      const takes = await sync.exclusive(async () => {
+        if (closed || link !== clickedOn) return false;
+        const next: LinkedFile = {
+          file: current.file,
+          modified: current.onDisk,
+          ...(link?.external ? { external: true as const } : {}),
+        };
+        // The index first, so here the link in memory never runs ahead of it.
+        await ctx.projects.link(id, next);
+        link = next;
+        return true;
+      });
+      if (takes) await sync.writeNow();
+    } catch (error) {
+      // The link is as it was, so the next write finds the change again.
+      ctx.notify('error', `Couldn't overwrite ${current.file}: ${describeError(error)}`);
+    }
   };
 
   return {
@@ -267,17 +334,29 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       await sync.saved();
     },
     async close(): Promise<LinkOutcome> {
+      closed = true;
       await ready;
+      // The app stops listening to autosave before it closes the project
+      // (`useLinkedFolder`), so a design autosave stores now reports no save:
+      // it is owed all the same.
+      const unsaved = ctx.autosave.getState().status !== 'saved';
       await ctx.autosave.flush();
-      return sync.flush();
+      return sync.flush(unsaved);
     },
     async adopt(next) {
       await ready;
-      link = next;
-      // What was said about the old file no longer applies to the new one.
-      conflict = undefined;
-      lastError = undefined;
-      await ctx.projects.link(id, next);
+      // After a write to the old file that is on its way, whose link would
+      // otherwise land after this one (amendment of 2026-12-09).
+      await sync.exclusive(async () => {
+        link = next;
+        // What was said about the old file no longer applies to the new one.
+        conflict = undefined;
+        lastError = undefined;
+        // Save As… just wrote the new file: a failed write to the old one is
+        // owed to nobody.
+        sync.forgetFailure();
+        await ctx.projects.link(id, next);
+      });
     },
     async linkNow() {
       const file = linkedName(ctx.store.getState().doc.name);

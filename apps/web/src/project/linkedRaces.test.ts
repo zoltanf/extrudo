@@ -1,0 +1,1163 @@
+/**
+ * Linked files when two things happen at once (ADR-0065 §3, amendment of
+ * 2026-12-09): a write-back that arrives while one runs, Save As… or Load from
+ * disk during a write, two saves to the folder at once, two opens of one file.
+ * Each test holds a write, a hash or a read open until it lets it go, so the
+ * order is the one it names.
+ */
+
+import {
+  addParameter,
+  createDocument,
+  createDocumentStore,
+  type ExtrudoDocument,
+  type Parameter,
+  type ParameterId,
+} from '@extrudo/core';
+import * as storage from '@extrudo/storage';
+import {
+  type LinkedFile,
+  memoryProjectStore,
+  type ProjectStore,
+  readArchive,
+  sha256Hex,
+  writeArchive,
+} from '@extrudo/storage';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ToastOptions } from '../design-system';
+import type { FolderFile, LinkedFolders, Platform } from '../platform';
+import { openExternalFile } from './actions';
+import { AUTOSAVE_DELAY, closeAutosaver, createAutosaver, modelSettled } from './autosave';
+import { createLinkedProject } from './linkedFolder';
+import { createLinkSync, type LinkContext, type LinkOutcome, type LinkTimer } from './linkedSync';
+import { restoreDocument } from './versions';
+
+// The hash goes through a spy, so a test can hold one open (race (c)).
+vi.mock('@extrudo/storage', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@extrudo/storage')>();
+  return { ...actual, sha256HexAsync: vi.fn(actual.sha256HexAsync) };
+});
+const hashSpy = vi.mocked(storage.sha256HexAsync);
+
+/** What a test set up and must take down (an autosave's store subscription). */
+const cleanups: (() => void)[] = [];
+
+/** The hash at once, so nothing waits for Node's thread pool (fake timers can't). */
+const quickHash = (bytes: Uint8Array) => Promise.resolve(sha256Hex(bytes));
+
+beforeEach(() => {
+  hashSpy.mockImplementation(quickHash);
+});
+
+afterEach(() => {
+  hashSpy.mockReset();
+  for (const cleanup of cleanups.splice(0)) cleanup();
+  vi.useRealTimers();
+});
+
+/** A promise and the function that settles it. */
+function held<T = void>() {
+  let release!: (value: T) => void;
+  const promise = new Promise<T>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
+/** Lets every pending promise settle: 20 ms, on fake timers when a test runs on them. */
+const settle = () =>
+  vi.isFakeTimers()
+    ? vi.advanceTimersByTimeAsync(20)
+    : new Promise((resolve) => setTimeout(resolve, 20));
+
+/** A timer the test fires itself. */
+function fakeTimer() {
+  const queued = new Map<number, () => void>();
+  let handle = 0;
+  const timer: LinkTimer = {
+    later(fn) {
+      queued.set(++handle, fn);
+      return handle;
+    },
+    cancel: (h) => void queued.delete(h as number),
+  };
+  return {
+    timer,
+    count: () => queued.size,
+    fire: () => {
+      const all = [...queued.values()];
+      queued.clear();
+      for (const fn of all) fn();
+    },
+  };
+}
+
+/**
+ * A linked sync whose writes wait until the test lets each one finish
+ * (`release`), or go straight through once `auto` is set.
+ */
+function syncSetup({ linked = true } = {}) {
+  const { timer, fire, count } = fakeTimer();
+  let clock = 100_000;
+  let state = 1;
+  let disk: { bytes: Uint8Array; modified: number } = { bytes: new Uint8Array([0]), modified: 500 };
+  let link: LinkedFile | undefined = linked
+    ? { file: 'Bracket.extrudo', modified: 500, sha256: sha256Hex(disk.bytes) }
+    : undefined;
+  const pending: { bytes: Uint8Array; release: () => void }[] = [];
+  const written: number[] = [];
+  const reported: LinkOutcome[] = [];
+  let auto = false;
+  /** Runs before each look at the file's time (a test's other program, or a hold). */
+  let beforeOnDisk: (() => Promise<void> | void) | undefined;
+  let failWrites = 0;
+  let onDiskCalls = 0;
+  const ctx: LinkContext = {
+    link: () => link,
+    saveLink: async (next) => {
+      link = next;
+    },
+    onDisk: async () => {
+      onDiskCalls++;
+      await beforeOnDisk?.();
+      return disk.modified;
+    },
+    read: async () => disk.bytes,
+    archive: async () => new Uint8Array([state]),
+    write: async (_name, bytes) => {
+      if (failWrites > 0) {
+        failWrites--;
+        throw new Error('The disk is full.');
+      }
+      if (!auto) {
+        const gate = held();
+        pending.push({ bytes, release: gate.release });
+        await gate.promise;
+      }
+      disk = { bytes, modified: disk.modified + 1_000 };
+      written.push(bytes[0] as number);
+      return disk.modified;
+    },
+    report: (outcome) => void reported.push(outcome),
+    now: () => clock,
+    timer,
+  };
+  return {
+    sync: createLinkSync(ctx),
+    pending,
+    written,
+    reported,
+    fire,
+    timers: count,
+    edit: (next: number) => {
+      state = next;
+    },
+    advance: (ms: number) => {
+      clock += ms;
+    },
+    auto: () => {
+      auto = true;
+      for (const p of pending.splice(0)) p.release();
+    },
+    get disk() {
+      return disk;
+    },
+    set disk(value) {
+      disk = value;
+    },
+    get link() {
+      return link;
+    },
+    set beforeOnDisk(fn: (() => Promise<void> | void) | undefined) {
+      beforeOnDisk = fn;
+    },
+    failNextWrite: () => {
+      failWrites = 1;
+    },
+    onDiskCalls: () => onDiskCalls,
+  };
+}
+
+describe('(a) a write-back that arrives while one runs', () => {
+  it('a close during a running write ends with the newest state on disk', async () => {
+    const t = syncSetup();
+    const first = t.sync.saved();
+    await vi.waitFor(() => expect(t.pending).toHaveLength(1));
+    // An edit autosave saved, then the project closes while the first write is
+    // on its way.
+    t.edit(2);
+    await t.sync.saved();
+    const closing = t.sync.flush();
+    t.auto();
+    await first;
+    expect(await closing).toMatchObject({ kind: 'written' });
+    expect([...t.disk.bytes]).toEqual([2]);
+    expect(t.written).toEqual([1, 2]);
+  });
+
+  it('saves during a running write give one trailing write, after the throttle', async () => {
+    const t = syncSetup();
+    const first = t.sync.saved();
+    await vi.waitFor(() => expect(t.pending).toHaveLength(1));
+    t.edit(2);
+    await t.sync.saved();
+    t.edit(3);
+    await t.sync.saved();
+    t.auto();
+    await first;
+    await settle();
+    // Nothing more yet: the throttle counts from the write that just ended.
+    expect(t.written).toEqual([1]);
+    expect(t.timers()).toBe(1);
+    t.fire();
+    await vi.waitFor(() => expect(t.written).toEqual([1, 3]));
+    await settle();
+    expect(t.timers()).toBe(0);
+  });
+});
+
+describe("(c) two writes, the first one's hash slow", () => {
+  it('a second Save to Linked Folder that waited for the first is skipped; the link holds the bytes written', async () => {
+    const t = syncSetup();
+    t.auto();
+    // The first write's hash finishes after everything else.
+    const slowHash = held<string>();
+    hashSpy.mockImplementationOnce(async (bytes) => {
+      await slowHash.promise;
+      return sha256Hex(bytes);
+    });
+    const one = t.sync.link('Bracket.extrudo');
+    t.edit(2);
+    const two = t.sync.link('Bracket.extrudo');
+    await settle();
+    slowHash.release('');
+    expect(await two).toEqual({ kind: 'skipped' });
+    await one;
+    await settle();
+    expect(t.link).toEqual({
+      file: 'Bracket.extrudo',
+      modified: t.disk.modified,
+      sha256: sha256Hex(t.disk.bytes),
+    });
+    // So nothing looks changed on disk later.
+    expect(await t.sync.check()).toEqual({ kind: 'skipped' });
+  });
+
+  it('Save to Linked Folder, then a save and a close: both write, and the link is on the last bytes', async () => {
+    const t = syncSetup({ linked: false });
+    t.auto();
+    const slowHash = held<string>();
+    hashSpy.mockImplementationOnce(async (bytes) => {
+      await slowHash.promise;
+      return sha256Hex(bytes);
+    });
+    const linking = t.sync.link('Bracket.extrudo');
+    await vi.waitFor(() => expect(t.written).toEqual([1]));
+    // The first write is on disk, its link not recorded yet: an edit, its
+    // save, and the project closes.
+    t.edit(2);
+    await t.sync.saved();
+    const closing = t.sync.flush();
+    await settle();
+    expect(t.written).toEqual([1]);
+    slowHash.release('');
+    expect(await linking).toMatchObject({ kind: 'written' });
+    expect(await closing).toMatchObject({ kind: 'written' });
+    expect(t.written).toEqual([1, 2]);
+    expect(t.link).toEqual({
+      file: 'Bracket.extrudo',
+      modified: t.disk.modified,
+      sha256: sha256Hex(new Uint8Array([2])),
+    });
+  });
+});
+
+/** A folder whose writes and reads the test can hold. */
+function heldFolder() {
+  const files = new Map<string, { bytes: Uint8Array; modified: number }>();
+  const holds = { write: false, read: false };
+  const fails = { write: 0 };
+  const waiting: (() => void)[] = [];
+  const pause = async (on: boolean) => {
+    if (!on) return;
+    const gate = held();
+    waiting.push(gate.release);
+    await gate.promise;
+  };
+  const folders: LinkedFolders = {
+    link: async () => undefined,
+    current: async () => ({
+      name: 'Designs',
+      permission: async () => 'granted',
+      request: async () => true,
+      list: async (): Promise<FolderFile[]> =>
+        [...files.entries()].map(([name, f]) => ({
+          name,
+          modified: f.modified,
+          size: f.bytes.length,
+        })),
+      read: async (name) => {
+        await pause(holds.read);
+        const entry = files.get(name);
+        if (!entry) throw new Error(`${name} isn't there.`);
+        return entry;
+      },
+      write: async (name, bytes) => {
+        await pause(holds.write);
+        if (fails.write > 0) {
+          fails.write--;
+          throw new Error('The disk is full.');
+        }
+        const modified = (files.get(name)?.modified ?? 0) + 1_000;
+        files.set(name, { bytes, modified });
+        return { modified };
+      },
+    }),
+    unlink: async () => {},
+  };
+  return {
+    folders,
+    files,
+    holds,
+    fails,
+    waiting,
+    releaseAll: () => {
+      for (const release of waiting.splice(0)) release();
+    },
+  };
+}
+
+/** A parameter: the mark a design carries in these tests (a restore keeps the design's name). */
+const mark = (name: string): Parameter => ({
+  id: crypto.randomUUID() as ParameterId,
+  name,
+  expression: '2 mm',
+  unit: 'length',
+});
+const marks = (doc: ExtrudoDocument) => doc.parameters.map((p) => p.name);
+
+/**
+ * A linked project as the app makes it (`useAutosave`, `useLinkedFolder`): a
+ * real autosave at its real delay, whose every finished save starts a
+ * write-back; the real restore, which keeps the design as a version first; a
+ * model driven as the app's recomputer drives it (a change sets `pending`, 30 ms
+ * later it says `computing`, `compute` finishes it), with the app's
+ * `thumbnailReady` and a thumbnail of what the viewport shows, keyed by the
+ * document; idle time as a browser gives it (5 ms). On fake timers: `settle`
+ * and `wait` move them. The store's
+ * saves can be slowed, its version saves held, and its saves and link records
+ * made to fail.
+ */
+async function projectSetup() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const folder = heldFolder();
+  const memory = memoryProjectStore();
+  const holds = { saveVersion: false };
+  const fails = { save: 0, link: 0 };
+  /** Saves of a design this says yes to take a second each. */
+  let slow: (doc: ExtrudoDocument) => boolean = () => false;
+  const slowSaves: ExtrudoDocument[] = [];
+  const versionWaits: (() => void)[] = [];
+  const projects: ProjectStore = {
+    ...memory,
+    save: async (doc) => {
+      if (slow(doc)) {
+        slowSaves.push(doc);
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+      }
+      if (fails.save > 0) {
+        fails.save--;
+        throw new Error('The browser is out of storage space for this site.');
+      }
+      return memory.save(doc);
+    },
+    saveVersion: async (doc, description) => {
+      if (holds.saveVersion) {
+        const gate = held();
+        versionWaits.push(gate.release);
+        await gate.promise;
+      }
+      return memory.saveVersion(doc, description);
+    },
+    link: async (id, file) => {
+      if (fails.link > 0) {
+        fails.link--;
+        throw new Error('The project index is locked.');
+      }
+      return memory.link(id, file);
+    },
+  };
+  const store = createDocumentStore(createDocument({ name: 'Bracket' }));
+  const id = store.getState().doc.id;
+  await memory.save(store.getState().doc);
+  /** What the viewport shows: the design as the model last computed it. */
+  let shown = marks(store.getState().doc);
+  const model = { status: 'ready', pending: false };
+  let gather: ReturnType<typeof setTimeout> | undefined;
+  const unwatch = store.subscribe((s, previous) => {
+    if (s.doc === previous.doc) return;
+    model.pending = true;
+    clearTimeout(gather);
+    gather = setTimeout(() => {
+      model.pending = false;
+      model.status = 'computing';
+    }, 30);
+  });
+  const idle = globalThis as { requestIdleCallback?: unknown; cancelIdleCallback?: unknown };
+  idle.requestIdleCallback = (run: () => void) => setTimeout(run, 5);
+  idle.cancelIdleCallback = (handle: ReturnType<typeof setTimeout>) => clearTimeout(handle);
+  const thumbnails: string[][] = [];
+  const autosave = createAutosaver({
+    store,
+    projects,
+    thumbnail: async () => {
+      thumbnails.push(shown);
+      return new Blob(['png']);
+    },
+    thumbnailKey: () => [store.getState().doc],
+    thumbnailReady: () => modelSettled(model),
+  });
+  const timers = fakeTimer();
+  const notifications: { tone: string; text: string; options?: ToastOptions }[] = [];
+  const saves: Promise<void>[] = [];
+  let clock = 100_000;
+  const project = createLinkedProject({
+    folders: folder.folders,
+    projects,
+    store,
+    autosave,
+    notify: (tone, text, options) => notifications.push({ tone, text, options }),
+    restore: async (doc, label) => {
+      await restoreDocument({ store, autosave, projects }, doc, label);
+    },
+    now: () => clock,
+    timer: timers.timer,
+  });
+  const unsubscribe = autosave.subscribe((state, previous) => {
+    if (state.status === 'saved' && previous.status !== 'saved') saves.push(project.afterSave());
+  });
+  cleanups.push(() => {
+    unsubscribe();
+    unwatch();
+    autosave.dispose();
+    delete idle.requestIdleCallback;
+    delete idle.cancelIdleCallback;
+  });
+  await project.linkNow();
+  const change = (name: string) =>
+    store.getState().dispatch(addParameter({ parameter: mark(name) }));
+  const file = () => {
+    const entry = folder.files.get('Bracket.extrudo');
+    if (!entry) throw new Error('No file.');
+    return entry;
+  };
+  return {
+    id,
+    folder,
+    projects,
+    store,
+    autosave,
+    project,
+    notifications,
+    saves,
+    timers,
+    thumbnails,
+    holds,
+    fails,
+    slowSaves,
+    file,
+    /** Saves of a design `when` says yes to take a second each. */
+    slowSave: (when: (doc: ExtrudoDocument) => boolean) => {
+      slow = when;
+    },
+    releaseVersions: () => {
+      for (const release of versionWaits.splice(0)) release();
+    },
+    versionWaits,
+    passThrottle: () => {
+      clock += 20_000;
+    },
+    /** Time passes: autosave's delay, idle time. */
+    wait: (ms: number) => vi.advanceTimersByTimeAsync(ms),
+    /** The model computes the design as it is now, and the viewport shows it. */
+    compute: () => {
+      clearTimeout(gather);
+      shown = marks(store.getState().doc);
+      model.status = 'ready';
+      model.pending = false;
+    },
+    /** A change the user made, not saved yet. */
+    change,
+    /** A change autosave saved: it starts a write-back. */
+    edit: async (name: string) => {
+      change(name);
+      await autosave.flush();
+    },
+    /** What the open design holds. */
+    design: () => marks(store.getState().doc),
+    /** The marks of the design in the file. */
+    onDisk: () => marks(readArchive(file().bytes).doc),
+    /** The marks of the design stored in the browser. */
+    stored: async () => marks(await memory.load(id)),
+    /** Every message since `from`. */
+    texts: (from: number) => notifications.slice(from).map((n) => n.text),
+    /**
+     * The page closes, as the app closes it: autosave's cleanup first (flushed,
+     * then disposed of, not awaited: `closeAutosaver`), then the linked
+     * project's (it stops listening to autosave, then closes).
+     */
+    close: () => {
+      closeAutosaver(autosave);
+      unsubscribe();
+      return project.close();
+    },
+  };
+}
+
+/** A project whose file someone else changed, with the conflict toast it got. */
+async function conflicted() {
+  const t = await projectSetup();
+  t.folder.files.set('Bracket.extrudo', {
+    bytes: writeArchive({ ...createDocument({ name: 'Bracket' }), parameters: [mark('fromDisk')] }),
+    modified: 99_999,
+  });
+  t.passThrottle();
+  await t.edit('mine');
+  t.compute();
+  await Promise.all(t.saves);
+  const toast = t.notifications.at(-1);
+  expect(toast?.text).toBe('Bracket.extrudo changed on disk.');
+  const [load, overwrite] = toast?.options?.actions ?? [];
+  if (!load || !overwrite) throw new Error('No buttons.');
+  return { ...t, link0: t.project.link(), load, overwrite, told: t.notifications.length };
+}
+
+/** Lets every write-back started so far finish. */
+async function writesDone(t: Awaited<ReturnType<typeof projectSetup>>) {
+  await settle();
+  await Promise.all(t.saves);
+  await settle();
+}
+
+/** Waits for the load to say it is done, and for every write-back it started. */
+async function loaded(t: Awaited<ReturnType<typeof conflicted>>) {
+  await vi.waitFor(() => expect(t.notifications.some((n) => n.tone === 'success')).toBe(true));
+  await writesDone(t);
+  // Said once: no second "changed on disk" during or after the load.
+  expect(t.texts(t.told)).toEqual(['Loaded Bracket.extrudo from the linked folder.']);
+}
+
+describe('(b) Save As… during a running write-back', () => {
+  it('keeps the new link once the old write finishes', async () => {
+    const t = await projectSetup();
+    t.passThrottle();
+    t.folder.holds.write = true;
+    await t.edit('edited');
+    await vi.waitFor(() => expect(t.folder.waiting).toHaveLength(1));
+    const saveAs: LinkedFile = { file: '/elsewhere/Copy.extrudo', modified: 7, external: true };
+    const adopting = t.project.adopt(saveAs);
+    t.folder.holds.write = false;
+    t.folder.releaseAll();
+    await Promise.all([...t.saves, adopting]);
+    await settle();
+    expect(t.project.link()).toEqual(saveAs);
+    expect((await t.projects.get(t.id))?.linked).toEqual(saveAs);
+  });
+
+  it('guards the queue: Overwrite on an older conflict toast, clicked while Save As… waits its turn, leaves the new link', async () => {
+    const t = await conflicted();
+    // A write-back is on its way: it reads the file to see whether only the
+    // time moved, and the read waits.
+    t.folder.holds.read = true;
+    t.passThrottle();
+    await t.edit('more');
+    await vi.waitFor(() => expect(t.folder.waiting).toHaveLength(1));
+    const saveAs: LinkedFile = { file: '/elsewhere/Copy.extrudo', modified: 7, external: true };
+    const adopting = t.project.adopt(saveAs);
+    // Save As… waits for its turn behind the write; then the click.
+    await settle();
+    t.overwrite.run();
+    t.folder.holds.read = false;
+    t.folder.releaseAll();
+    await Promise.all([...t.saves, adopting]);
+    await settle();
+    expect(t.project.link()).toEqual(saveAs);
+    expect((await t.projects.get(t.id))?.linked).toEqual(saveAs);
+    // The old file is as the other program left it.
+    expect(t.file().modified).toBe(99_999);
+    expect(t.onDisk()).toEqual(['fromDisk']);
+  });
+});
+
+describe('Save As… after a failed write', () => {
+  it('the close owes the new file nothing', async () => {
+    const t = await projectSetup();
+    t.passThrottle();
+    t.folder.fails.write = 1;
+    await t.edit('edited');
+    await writesDone(t);
+    expect(t.texts(0)).toContain('The disk is full.');
+    const saveAs: LinkedFile = { file: '/elsewhere/Copy.extrudo', modified: 7, external: true };
+    await t.project.adopt(saveAs);
+    expect(await t.close()).toEqual({ kind: 'skipped' });
+  });
+});
+
+describe('Overwrite', () => {
+  it('a write that lands clears the conflict: a toast a write found while Overwrite waited has no live buttons', async () => {
+    const t = await conflicted();
+    // A write-back is on its way, reading the file; Overwrite's turn waits.
+    t.folder.holds.read = true;
+    t.passThrottle();
+    await t.edit('more');
+    await vi.waitFor(() => expect(t.folder.waiting).toHaveLength(1));
+    t.overwrite.run();
+    t.folder.holds.read = false;
+    t.folder.releaseAll();
+    await writesDone(t);
+    // The write-back found the change (a toast of its own); Overwrite wrote.
+    expect(t.texts(t.told)).toEqual(['Bracket.extrudo changed on disk.']);
+    expect(t.onDisk()).toEqual(['mine', 'more']);
+    const [load, overwrite] = t.notifications.at(-1)?.options?.actions ?? [];
+    expect(load?.available?.()).toBe(false);
+    expect(overwrite?.available?.()).toBe(false);
+    const link = t.project.link();
+    load?.run();
+    overwrite?.run();
+    await writesDone(t);
+    expect(t.project.link()).toEqual(link);
+    expect(t.design()).toEqual(['mine', 'more']);
+    expect(await t.projects.versions(t.id)).toEqual([]);
+  });
+
+  it('guards the queue: Overwrite clicked before a close, its turn after it, takes nothing over', async () => {
+    const t = await conflicted();
+    t.folder.holds.read = true;
+    t.passThrottle();
+    await t.edit('more');
+    await vi.waitFor(() => expect(t.folder.waiting).toHaveLength(1));
+    t.overwrite.run();
+    const closing = t.close();
+    t.folder.holds.read = false;
+    t.folder.releaseAll();
+    expect(await closing).toEqual({ kind: 'skipped' });
+    await writesDone(t);
+    expect(t.project.link()).toEqual(t.link0);
+    expect(t.file().modified).toBe(99_999);
+  });
+
+  it('a link record that fails says so, and the link stays as the index has it', async () => {
+    const t = await conflicted();
+    t.fails.link = 1;
+    t.overwrite.run();
+    await writesDone(t);
+    expect(t.texts(t.told)).toEqual([
+      "Couldn't overwrite Bracket.extrudo: The project index is locked.",
+    ]);
+    expect(t.project.link()).toEqual(t.link0);
+    expect((await t.projects.get(t.id))?.linked).toEqual(t.link0);
+    expect(t.file().modified).toBe(99_999);
+  });
+});
+
+describe('(d) Load from disk: no older design written over the loaded file', () => {
+  it("a save that lands during the load (autosave's own timer): its write-back writes the loaded design", async () => {
+    const t = await conflicted();
+    t.folder.holds.read = true;
+    t.load.run();
+    await vi.waitFor(() => expect(t.folder.waiting).toHaveLength(1));
+    t.passThrottle();
+    t.change('during');
+    await t.wait(AUTOSAVE_DELAY);
+    expect(await t.stored()).toEqual(['mine', 'during']);
+    t.folder.holds.read = false;
+    t.folder.releaseAll();
+    await loaded(t);
+    // The owed write-back ran once the link was on the file, with the loaded design.
+    expect(t.onDisk()).toEqual(['fromDisk']);
+    expect(t.file().modified).not.toBe(99_999);
+    expect(await t.stored()).toEqual(['fromDisk']);
+    expect(t.project.link()?.modified).toBe(t.file().modified);
+  });
+
+  it("the restore's own save of the design as it was: its write-back writes the loaded design", async () => {
+    const t = await conflicted();
+    // Unsaved at the click: the restore's version flushes autosave, which
+    // stores this design and starts a write-back.
+    t.change('unsaved');
+    t.passThrottle();
+    t.load.run();
+    await loaded(t);
+    expect(t.onDisk()).toEqual(['fromDisk']);
+    expect(t.file().modified).not.toBe(99_999);
+    expect(await t.stored()).toEqual(['fromDisk']);
+  });
+
+  it('a throttled write that fires right after the load, before autosave would have saved, writes the loaded design', async () => {
+    const t = await conflicted();
+    t.change('unsaved');
+    t.load.run();
+    await loaded(t);
+    // The restore's save of the old design is owed, through the throttle.
+    expect(t.timers.count()).toBe(1);
+    t.passThrottle();
+    t.timers.fire();
+    await writesDone(t);
+    expect(t.onDisk()).toEqual(['fromDisk']);
+  });
+
+  it('a close during the read: nothing is loaded, stored or linked', async () => {
+    const t = await conflicted();
+    t.folder.holds.read = true;
+    t.load.run();
+    await vi.waitFor(() => expect(t.folder.waiting).toHaveLength(1));
+    const closing = t.close();
+    t.folder.holds.read = false;
+    t.folder.releaseAll();
+    expect(await closing).toEqual({ kind: 'skipped' });
+    await writesDone(t);
+    expect(t.design()).toEqual(['mine']);
+    expect(await t.stored()).toEqual(['mine']);
+    expect(t.project.link()).toEqual(t.link0);
+    expect(t.file().modified).toBe(99_999);
+    expect(t.texts(t.told)).toEqual([]);
+  });
+
+  it('a close during the restore, with a save owed: the loaded design is stored, and the close writes it', async () => {
+    const t = await conflicted();
+    t.holds.saveVersion = true;
+    t.passThrottle();
+    t.change('unsaved');
+    t.load.run();
+    await vi.waitFor(() => expect(t.versionWaits).toHaveLength(1));
+    // Autosave is flushed and disposed of: it never sees the restored design.
+    const closing = t.close();
+    await settle();
+    t.holds.saveVersion = false;
+    t.releaseVersions();
+    expect(await closing).toMatchObject({ kind: 'written' });
+    await loaded(t);
+    expect(t.onDisk()).toEqual(['fromDisk']);
+    expect(await t.stored()).toEqual(['fromDisk']);
+  });
+
+  it('a close during the restore, with nothing owed: the file stays as loaded, and the browser holds the loaded design', async () => {
+    const t = await conflicted();
+    const before = t.thumbnails.length;
+    t.holds.saveVersion = true;
+    t.load.run();
+    await vi.waitFor(() => expect(t.versionWaits).toHaveLength(1));
+    const closing = t.close();
+    await settle();
+    t.holds.saveVersion = false;
+    t.releaseVersions();
+    expect(await closing).toEqual({ kind: 'skipped' });
+    await loaded(t);
+    expect(t.file().modified).toBe(99_999);
+    expect(t.onDisk()).toEqual(['fromDisk']);
+    expect(await t.stored()).toEqual(['fromDisk']);
+    expect(t.project.link()?.modified).toBe(99_999);
+    // The closed design takes no thumbnail (a safety net: the app's viewport
+    // has cleared its snapshot by then).
+    t.compute();
+    await t.wait(5_000);
+    expect(t.thumbnails.slice(before)).toEqual([]);
+  });
+
+  it('a close right after the load: the owed write writes the loaded design', async () => {
+    const t = await conflicted();
+    t.change('unsaved');
+    t.load.run();
+    await loaded(t);
+    expect(t.timers.count()).toBe(1);
+    expect(await t.close()).toMatchObject({ kind: 'written' });
+    expect(t.onDisk()).toEqual(['fromDisk']);
+    expect(t.timers.count()).toBe(0);
+  });
+
+  it('keeps what main does: the thumbnail waits for the recompute: a save in its pending window takes none; the loaded design is taken once computed', async () => {
+    const t = await conflicted();
+    const before = t.thumbnails.length;
+    t.load.run();
+    // The load's save comes right after the restore, while the model is
+    // still pending, and idle time comes before the recompute starts.
+    await loaded(t);
+    await t.wait(5_000);
+    expect(t.thumbnails.slice(before)).toEqual([]);
+    t.compute();
+    await t.wait(5_000);
+    expect(t.thumbnails.slice(before)).toEqual([['fromDisk']]);
+    // Another save of the same design takes none: same key.
+    await t.autosave.store();
+    await t.wait(5_000);
+    expect(t.thumbnails.slice(before)).toEqual([['fromDisk']]);
+  });
+
+  it("keeps what main does: one writer, an edit while the load's slow save of the loaded design runs is saved after it", async () => {
+    const t = await conflicted();
+    t.slowSave((doc) => marks(doc).join() === 'fromDisk');
+    t.load.run();
+    await vi.waitFor(() => expect(t.slowSaves).toHaveLength(1));
+    // 100 ms into the second that save takes: sooner than autosave's delay
+    // before it ends, so a save of autosave's own would land first.
+    await t.wait(100);
+    t.change('later');
+    await t.wait(5_000);
+    await loaded(t);
+    expect(await t.stored()).toEqual(['fromDisk', 'later']);
+    expect(t.autosave.getState().status).toBe('saved');
+  });
+
+  it("guards one writer: an edit just after the load's slow save is stored last (a second save of the loaded design would land after it)", async () => {
+    const t = await conflicted();
+    t.slowSave((doc) => marks(doc).join() === 'fromDisk');
+    t.load.run();
+    await vi.waitFor(() => expect(t.slowSaves).toHaveLength(1));
+    await t.wait(1_100);
+    t.change('later');
+    await t.wait(5_000);
+    await loaded(t);
+    expect(await t.stored()).toEqual(['fromDisk', 'later']);
+    expect(t.autosave.getState().status).toBe('saved');
+  });
+
+  it('a link record that fails after the store says what is true, and the link stays', async () => {
+    const t = await conflicted();
+    t.fails.link = 1;
+    t.load.run();
+    await vi.waitFor(() => expect(t.notifications.length).toBeGreaterThan(t.told));
+    await writesDone(t);
+    expect(t.texts(t.told)).toEqual([
+      "Loaded Bracket.extrudo, but couldn't record it as the linked file: The project index is locked.",
+    ]);
+    expect(await t.stored()).toEqual(['fromDisk']);
+    expect(t.project.link()).toEqual(t.link0);
+    expect((await t.projects.get(t.id))?.linked).toEqual(t.link0);
+  });
+
+  it('a store that fails after the restore says what is true, and the link stays', async () => {
+    const t = await conflicted();
+    t.fails.save = 1;
+    t.load.run();
+    await vi.waitFor(() => expect(t.notifications.length).toBeGreaterThan(t.told));
+    await writesDone(t);
+    expect(t.texts(t.told)).toEqual([
+      "Loaded Bracket.extrudo, but couldn't store it in this browser: The browser is out of storage space for this site.",
+    ]);
+    expect(t.design()).toEqual(['fromDisk']);
+    expect(t.project.link()).toEqual(t.link0);
+    expect((await t.projects.get(t.id))?.linked).toEqual(t.link0);
+  });
+});
+
+describe('(e) a second open of one external file while the first imports', () => {
+  const globals = globalThis as { window?: { location: { hash: string } } };
+  beforeEach(() => {
+    globals.window = { location: { hash: '' } };
+  });
+  afterEach(() => {
+    delete globals.window;
+  });
+
+  it('a second open after the first imported but before it linked imports no copy', async () => {
+    const projects = memoryProjectStore();
+    // The first open's link waits until the test lets it through.
+    const linking = held();
+    let linkCalls = 0;
+    const platform = {
+      projects: {
+        ...projects,
+        link: async (...args: Parameters<typeof projects.link>) => {
+          if (++linkCalls === 1) await linking.promise;
+          return projects.link(...args);
+        },
+      },
+    } as unknown as Platform;
+    const file = {
+      path: '/models/A.extrudo',
+      name: 'A.extrudo',
+      bytes: writeArchive(createDocument({ name: 'From disk' })),
+      modified: 123,
+    };
+    const first = openExternalFile(platform, file);
+    await vi.waitFor(() => expect(linkCalls).toBe(1));
+    // A second double-click, the first project imported but not linked yet.
+    const second = openExternalFile(platform, file);
+    await settle();
+    linking.release();
+    const [a, b] = await Promise.all([first, second]);
+    expect(b.id).toBe(a.id);
+    expect(await projects.list()).toHaveLength(1);
+  });
+});
+
+describe('close', () => {
+  it('with nothing owed during a running write: resolves when it ends, with no second write', async () => {
+    const t = syncSetup();
+    const first = t.sync.saved();
+    await vi.waitFor(() => expect(t.pending).toHaveLength(1));
+    let closed = false;
+    const closing = t.sync.flush().then((outcome) => {
+      closed = true;
+      return outcome;
+    });
+    await settle();
+    expect(closed).toBe(false);
+    t.auto();
+    await first;
+    expect(await closing).toEqual({ kind: 'skipped' });
+    expect(t.written).toEqual([1]);
+  });
+
+  it('leaves no timer armed, and arms none after, a conflict and an owed save included', async () => {
+    const t = syncSetup();
+    t.auto();
+    t.disk = { bytes: new Uint8Array([9]), modified: 77_777 };
+    expect(await t.sync.saved()).toMatchObject({ kind: 'conflict' });
+    t.edit(2);
+    expect(await t.sync.saved()).toEqual({ kind: 'skipped' });
+    expect(t.timers()).toBe(1);
+    expect(await t.sync.flush()).toMatchObject({ kind: 'conflict' });
+    expect(t.timers()).toBe(0);
+    // Saves after the close, the throttle up or not.
+    expect(await t.sync.saved()).toEqual({ kind: 'skipped' });
+    t.advance(20_000);
+    expect(await t.sync.saved()).toEqual({ kind: 'skipped' });
+    await settle();
+    expect(t.timers()).toBe(0);
+    expect(t.written).toEqual([]);
+  });
+
+  it('a save during the close write arms nothing after it', async () => {
+    const t = syncSetup();
+    t.auto();
+    await t.sync.saved();
+    t.edit(2);
+    await t.sync.saved();
+    const look = held();
+    t.beforeOnDisk = () => look.promise;
+    const closing = t.sync.flush();
+    await vi.waitFor(() => expect(t.onDiskCalls()).toBe(2));
+    t.edit(3);
+    expect(await t.sync.saved()).toEqual({ kind: 'skipped' });
+    look.release();
+    expect(await closing).toMatchObject({ kind: 'written' });
+    await settle();
+    expect(t.timers()).toBe(0);
+  });
+
+  it('keeps what main does: after a failed write, a close writes even with no edit since', async () => {
+    const t = syncSetup();
+    t.auto();
+    t.failNextWrite();
+    expect(await t.sync.saved()).toMatchObject({ kind: 'error' });
+    expect(await t.sync.flush()).toMatchObject({ kind: 'written' });
+    expect(t.written).toEqual([1]);
+  });
+
+  it('keeps what main does: a failed write arms no retry by itself', async () => {
+    const t = syncSetup();
+    t.auto();
+    t.failNextWrite();
+    expect(await t.sync.saved()).toMatchObject({ kind: 'error' });
+    await settle();
+    expect(t.timers()).toBe(0);
+    expect(t.written).toEqual([]);
+  });
+
+  it('after a conflict, with no edit since, writes nothing', async () => {
+    const t = syncSetup();
+    t.auto();
+    t.disk = { bytes: new Uint8Array([9]), modified: 77_777 };
+    expect(await t.sync.saved()).toMatchObject({ kind: 'conflict' });
+    expect(await t.sync.flush()).toEqual({ kind: 'skipped' });
+    expect(t.onDiskCalls()).toBe(1);
+    expect(t.written).toEqual([]);
+  });
+
+  it('a failed close write resolves with the error and leaves the link, as on main, and leaves no timer armed', async () => {
+    const t = syncSetup();
+    t.auto();
+    await t.sync.saved();
+    const before = t.link;
+    t.edit(2);
+    await t.sync.saved();
+    t.failNextWrite();
+    expect(await t.sync.flush()).toEqual({
+      kind: 'error',
+      file: 'Bracket.extrudo',
+      message: 'The disk is full.',
+    });
+    expect(t.link).toEqual(before);
+    expect(t.timers()).toBe(0);
+  });
+
+  it('keeps what main does: a change autosave stores only during the close is written', async () => {
+    const t = await projectSetup();
+    t.change('last');
+    expect(await t.close()).toMatchObject({ kind: 'written' });
+    expect(t.onDisk()).toEqual(['last']);
+  });
+
+  it("after a close, a conflict toast's buttons do nothing", async () => {
+    const t = await conflicted();
+    const link = t.project.link();
+    await t.close();
+    expect(t.load.available?.()).toBe(false);
+    expect(t.overwrite.available?.()).toBe(false);
+    t.load.run();
+    t.overwrite.run();
+    await settle();
+    expect(marks(t.store.getState().doc)).toEqual(['mine']);
+    expect(t.project.link()).toEqual(link);
+    expect(t.file().modified).toBe(99_999);
+    expect(t.notifications).toHaveLength(t.told);
+  });
+});
+
+describe('the throttle counts from the last write attempt', () => {
+  it('a conflict is not tried again at once', async () => {
+    const t = syncSetup();
+    t.auto();
+    t.disk = { bytes: new Uint8Array([9]), modified: 77_777 };
+    expect(await t.sync.saved()).toMatchObject({ kind: 'conflict' });
+    expect(await t.sync.saved()).toEqual({ kind: 'skipped' });
+    expect(t.onDiskCalls()).toBe(1);
+    expect(t.timers()).toBe(1);
+  });
+
+  it('a failure is not tried again at once; the next try comes when the throttle is up', async () => {
+    const t = syncSetup();
+    t.auto();
+    t.failNextWrite();
+    expect(await t.sync.saved()).toMatchObject({ kind: 'error' });
+    t.edit(2);
+    expect(await t.sync.saved()).toEqual({ kind: 'skipped' });
+    expect(t.written).toEqual([]);
+    t.fire();
+    await vi.waitFor(() => expect(t.written).toEqual([2]));
+  });
+
+  it('keeps what main does: the first save after a quiet time writes at once', async () => {
+    const t = syncSetup();
+    t.auto();
+    expect(await t.sync.saved()).toMatchObject({ kind: 'written' });
+    t.advance(10_000);
+    t.edit(2);
+    expect(await t.sync.saved()).toMatchObject({ kind: 'written' });
+    expect(t.timers()).toBe(0);
+  });
+});
+
+describe('hard conditions (amendment of 2026-12-09)', () => {
+  it('1. a trailing write checks the file first, and writes nothing over a change', async () => {
+    const t = syncSetup();
+    const first = t.sync.saved();
+    await vi.waitFor(() => expect(t.pending).toHaveLength(1));
+    t.edit(2);
+    // Not awaited: on main a save during a write waited for that write.
+    void t.sync.saved();
+    const closing = t.sync.flush();
+    // Another program writes the file between our first write and the next
+    // (the first write looked before this hook was set).
+    let looks = 0;
+    t.beforeOnDisk = () => {
+      if (++looks === 1) t.disk = { bytes: new Uint8Array([9]), modified: 77_777 };
+    };
+    t.auto();
+    await first;
+    expect(await closing).toEqual({ kind: 'conflict', file: 'Bracket.extrudo', onDisk: 77_777 });
+    expect([...t.disk.bytes]).toEqual([9]);
+    expect(t.written).toEqual([1]);
+  });
+
+  it('1. a trailing write checks against the link as it is when it starts', async () => {
+    const t = syncSetup();
+    const first = t.sync.saved();
+    await vi.waitFor(() => expect(t.pending).toHaveLength(1));
+    t.edit(2);
+    // Not awaited: on main a save during a write waited for that write.
+    void t.sync.saved();
+    // Queued while the first write's link isn't recorded yet: no false conflict.
+    const closing = t.sync.flush();
+    t.auto();
+    await first;
+    expect(await closing).toMatchObject({ kind: 'written' });
+    expect(t.written).toEqual([1, 2]);
+  });
+
+  it('2. a close while the throttle waits writes once, and the waiting write is dropped', async () => {
+    const t = syncSetup();
+    t.auto();
+    await t.sync.saved();
+    t.edit(2);
+    expect(await t.sync.saved()).toEqual({ kind: 'skipped' });
+    expect(t.timers()).toBe(1);
+    const closing = t.sync.flush();
+    // Cancelled at the close, not when its write starts.
+    expect(t.timers()).toBe(0);
+    await closing;
+    expect(t.written).toEqual([1, 2]);
+    t.fire();
+    await settle();
+    expect(t.written).toEqual([1, 2]);
+  });
+
+  it('2. keeps what main does: a save before the running write built its archive owes no second write', async () => {
+    const t = syncSetup();
+    t.auto();
+    // The write is held at its look at the file; the save comes then.
+    const look = held();
+    t.beforeOnDisk = () => look.promise;
+    const first = t.sync.saved();
+    await vi.waitFor(() => expect(t.onDiskCalls()).toBe(1));
+    t.edit(2);
+    // Not awaited: on main a save during a write waited for that write.
+    void t.sync.saved();
+    t.beforeOnDisk = undefined;
+    look.release();
+    await first;
+    await settle();
+    expect(t.written).toEqual([2]);
+    expect(t.timers()).toBe(0);
+  });
+
+  it('4. keeps what main does: a failed write leaves the link as it was, and a later save writes', async () => {
+    const t = syncSetup();
+    t.auto();
+    const before = t.link;
+    t.failNextWrite();
+    expect(await t.sync.saved()).toEqual({
+      kind: 'error',
+      file: 'Bracket.extrudo',
+      message: 'The disk is full.',
+    });
+    expect(t.link).toEqual(before);
+    t.edit(2);
+    t.advance(10_000);
+    expect(await t.sync.saved()).toMatchObject({ kind: 'written' });
+    expect([...t.disk.bytes]).toEqual([2]);
+  });
+
+  it('4. guards the queue: an exclusive turn that throws leaves nothing stuck', async () => {
+    const t = syncSetup();
+    t.auto();
+    await expect(
+      t.sync.exclusive(async () => {
+        throw new Error('no');
+      }),
+    ).rejects.toThrow('no');
+    expect(await t.sync.saved()).toMatchObject({ kind: 'written' });
+  });
+
+  it('4. keeps what main does: after a conflict, every later save looks at the file again', async () => {
+    const t = syncSetup();
+    t.auto();
+    t.disk = { bytes: new Uint8Array([9]), modified: 77_777 };
+    expect(await t.sync.saved()).toMatchObject({ kind: 'conflict' });
+    t.advance(20_000);
+    expect(await t.sync.saved()).toMatchObject({ kind: 'conflict' });
+    expect(t.onDiskCalls()).toBe(2);
+    expect(t.written).toEqual([]);
+  });
+});

@@ -360,3 +360,142 @@ same.
   `ProjectStore.link` only where there is none.
 - Adopting a link also hides "Save to Linked Folder", as linking does.
 
+## Amendment, 2026-12-09: one owner of the linked file
+
+A read of the write-back found five races. Each is shown by a test in
+`apps/web/src/project/linkedRaces.test.ts` that fails on the code before this
+amendment:
+
+- (a) a save or a close that came while a write ran joined it and was not
+  written, so the file could miss the last edits until the next save or open;
+- (b) a Save As… during a running write had the old write's link land after
+  it, so the project went back to writing the old file;
+- (c) two "Save to Linked Folder" runs at once could record their links in
+  the other order than their writes, so a later save said "changed on disk";
+- (d) a write-back during "Load from disk" (the restore's own save among them)
+  ran against the old link and said "changed on disk" a second time;
+- (e) a second open of an external file while the first was still importing
+  imported a copy.
+
+**Decision.**
+
+- **One queue per open design.** `createLinkSync` queues its writes, its
+  check, `link(file)` and the new `exclusive(fn)`. Each starts when the one
+  before it has finished, its link included. The link changes run through
+  `exclusive`: Save As…'s (`adopt`; the new file was written elsewhere, only
+  the link changes here), "Load from disk" and Overwrite's. `fn` never waits
+  for a write of the same sync, which would wait for itself.
+- **Owed.** The file is owed a write when a save came after the last write
+  built its archive, when a throttled write still waits, or when the last
+  write attempt ended in an error (the write, the look at the file, the
+  folder's permission). A write clears the first just before it builds its
+  archive (a save that came before that is in the bytes) and cancels the
+  second (it would write the same state again); the attempt's outcome sets
+  the third. A failed attempt is not tried again by itself: the next save or
+  the close tries it. A conflict is not owed: the next open's check says it.
+  Save As… (`adopt`) clears a failed attempt: the new file was just written
+  elsewhere.
+- **A save during a turn is owed one trailing write.** However many saves
+  come while something runs, there is one more write after it, through the
+  throttle like any save.
+- **The throttle counts from the last write attempt**, whatever its outcome:
+  written, refused for a change on disk, or failed. No write follows a
+  conflict or an error at once; the first save after ten quiet seconds writes
+  at once.
+- **A close writes if and only if something is owed**, or if autosave's
+  status was not "saved" when the close began: the app stops listening to
+  autosave before it closes the project, so a save autosave makes then
+  reports nothing. That status is also "error" when autosave's last save
+  failed; the close then writes the last stored design. The write comes after
+  whatever runs, whatever the throttle says, and the close resolves with its
+  outcome (an error included, the link then unchanged). With nothing owed it
+  resolves, skipped, when what runs has ended. A waiting throttled write is
+  cancelled when the sync's `flush` starts, which is after the close has
+  awaited the link's read from the index and autosave's flush. A timer that
+  fires before then queues a write: if that write's turn hasn't started, the
+  close joins it; if it has, the close queues a turn of its own, which writes
+  if something is still owed (or autosave's status said unsaved) and else
+  resolves skipped. After `flush`, saves do nothing and no timer is armed.
+- **After a close, a conflict toast's buttons do nothing** (`available` is
+  false, and a click that comes anyway is ignored).
+- **A file written clears the conflict.** A `written` outcome means the file
+  holds this design, so a conflict toast still up (one a write found while
+  Overwrite waited for its turn) loses its buttons.
+- **Load from disk stores the loaded design before it moves the link.** The
+  restore keeps the design as it was as a version first, unless the newest
+  version already holds it; keeping it flushes autosave, which stores the old
+  design, and autosave would store the loaded one only after its delay.
+  Inside the exclusive stretch, after the restore, the load stores the design
+  through `Autosaver.store`: the autosaver's own one-at-a-time save path, so no
+  save of it lands after this one, used whether or not the autosaver saw the
+  change (it is disposed of when the page closed during the load) and
+  whatever its status. `store` forces no thumbnail: that waits for idle time
+  and `thumbnailReady`, which in the app (`modelSettled`) is false while a
+  recompute runs and while one is pending (after a change the recomputer
+  waits a moment before it says `computing`, and its status still describes
+  the old bodies), so the thumbnail shows the loaded design once the model has
+  computed it. Then the link is recorded, the index before memory (here and
+  in Overwrite; a write's `saveLink` and `adopt` set memory first). If that
+  record fails, the message is "Loaded <file>, but couldn't record it as the
+  linked file: …", and the link stays, so the next write finds the change
+  again. Every
+  write after the stretch (one owed by a save during it, a close's) builds
+  its archive from the loaded design, and finds the link on the file as read,
+  so it says nothing about a change. Autosave's save never waits for the
+  sync, and the write-back a finished save starts is not awaited
+  (`useLinkedFolder`), so the stretch cannot wait for itself.
+- **A load whose design closed during the read stops**: the design is not
+  restored or stored, and the link stays, so the next open's check finds the
+  change again. Only the file's attachments, written before the check, stay
+  in storage, named by nothing.
+- **A load whose store fails says so.** The design is on screen but not
+  stored: the message is "Loaded <file>, but couldn't store it in this
+  browser: …", and the link stays, so the next write finds the change again
+  rather than writing the old stored design over the file.
+- **Overwrite checks again in its turn.** The click spends the conflict; the
+  link change runs in `exclusive` only if the project is still open and still
+  linked as it was at the click (a Save As… queued before it wins). The index
+  is written before memory; if that fails, Overwrite says so and the link
+  stays as it was. Then one write, joined to any write already queued, so it
+  writes once.
+- **Every write-back checks the file first**, trailing writes included,
+  against the link as it is when the write starts.
+- **No new toast.** A second "Save to Linked Folder" for the file already
+  linked is skipped, without a message.
+- **Opens join.** `openExternalFile` joins an open of the same path that is
+  still on its way.
+
+**Not covered.**
+
+- The queue is per open design in one tab. Two tabs with the same design
+  open each have their own queue and are not coordinated.
+- A design opened again while its close write or a load still runs gets a
+  queue of its own. The page it opens can hold the old design while the link
+  in the index is already on the loaded file; its next save then writes the
+  old design to the file. The page does not wait for a pending linked close
+  (as before this amendment).
+- A step that never settles (a write hung on a network drive) now holds up
+  every other linked-file action of that design (saves, Save As…'s link, Load
+  from disk, Overwrite, close); before this amendment it held up only the
+  write-backs and the close. No timeout is added here.
+- "Save to Linked Folder"'s first write (`link(file)`) checks nothing in its
+  turn: its check that the name is free runs before the queue (as before).
+- `ProjectStore.save`, and `writeThumbnail` (in idle time after every save,
+  so just when that save's write-back records its link), read the index entry
+  and put it back with the link they read, outside the queue. One that
+  overlaps a link change can put the old link back in the index; the link in memory stays right, but a close
+  before the next write leaves the old link in the index, and the next open
+  says "changed on disk" for a file nobody else touched (as before).
+- Every Load from disk is followed by one write of the loaded design to the
+  file, through the save the load itself causes, and the archive holds this
+  browser's versions. So the file's bytes and version list change, and
+  another computer sharing the file says "changed on disk" at its next save
+  (as before; a follow-up).
+- A close right after a change, before the model has computed it, still
+  forces the thumbnail (`closeAutosaver` flushes autosave), so it can show
+  the design as it was drawn last (as before).
+
+**Rejected.** A per-write version counter checked when the link is recorded.
+It would still let two writes reach the file in either order; one queue makes
+the file and the link agree by construction.
+

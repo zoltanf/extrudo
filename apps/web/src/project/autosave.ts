@@ -27,6 +27,16 @@ export interface AutosaveState {
 export interface Autosaver extends StoreApi<AutosaveState> {
   /** Saves now if anything is unsaved, and waits for it. */
   flush(): Promise<void>;
+  /**
+   * Stores the design as it is now, through the same one-at-a-time path as
+   * every save (after a save on its way), whether or not this autosaver saw
+   * the change (it may have been disposed of, or be in error), and throws if
+   * that fails. Unlike `flush`, it never forces the thumbnail: that still
+   * waits for idle time and `thumbnailReady` (in the app `modelSettled`: no
+   * recompute running or pending), so it shows the design once the model has
+   * computed it (Load from disk, ADR-0065 amendment of 2026-12-09).
+   */
+  store(): Promise<void>;
   retry(): Promise<void>;
   dispose(): void;
 }
@@ -81,7 +91,9 @@ export function createAutosaver(options: AutosaveOptions): Autosaver {
       state.setState({ status: 'saving' });
       try {
         const summary = await projects.save(store.getState().doc);
-        thumbnails.request(summary.id);
+        // A closed design takes no thumbnail. Its viewport is unmounted and
+        // has cleared its snapshot by then; this is a safety net.
+        if (!disposed) thumbnails.request(summary.id);
         state.setState({
           status: dirty ? 'unsaved' : 'saved',
           error: undefined,
@@ -115,6 +127,15 @@ export function createAutosaver(options: AutosaveOptions): Autosaver {
       await save();
       await thumbnails.flush();
     },
+    async store() {
+      while (running) await running;
+      // No await from here to the save: it is the next one, and holds the
+      // design as it is now.
+      dirty = true;
+      await save();
+      const { status, error } = state.getState();
+      if (status === 'error') throw new Error(error ?? 'The design could not be saved.');
+    },
     retry: () => save(),
     dispose() {
       disposed = true;
@@ -140,6 +161,17 @@ export function automaticThumbnail(
 ): Promise<Blob | null> {
   if (losses > 0 || !snapshot) return Promise.resolve(null);
   return snapshot();
+}
+
+/**
+ * Whether the viewport shows the document as it is: a recompute has finished
+ * and none is running or about to start. After a change the recomputer waits
+ * a moment (`pending`) before it says `computing`, and meanwhile `status`
+ * still describes the last result, so a thumbnail taken then would show the
+ * bodies from before the change under the new document's key.
+ */
+export function modelSettled(model: { status: string; pending: boolean }): boolean {
+  return !model.pending && model.status !== 'computing' && model.status !== 'idle';
 }
 
 /** Whether two thumbnail keys show the same picture: every item identical. */
