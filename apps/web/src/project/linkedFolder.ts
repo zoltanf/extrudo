@@ -11,9 +11,10 @@
  * `linkedSync`'s (pure, tested); this is the part that knows about documents,
  * the project index and toasts.
  */
-import type { DocumentStore, ExtrudoDocument } from '@extrudo/core';
+import { type DocumentStore, type ExtrudoDocument, loadNotice } from '@extrudo/core';
 import {
   assertAttachmentBudget,
+  attachmentNotices,
   type LinkedFile,
   type ProjectStore,
   readArchive,
@@ -21,7 +22,7 @@ import {
 } from '@extrudo/storage';
 import type { ToastOptions } from '../design-system';
 import type { ExternalFiles, FolderLink, LinkedFolders } from '../platform';
-import { describeError } from './actions';
+import { describeError, NOTICE_LIFETIME_MS } from './actions';
 import type { Autosaver } from './autosave';
 import { closingLinked, linkedEnded } from './linkedClosing';
 import {
@@ -226,8 +227,14 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
     // Every outcome, including the one a trailing write gives ten seconds
     // later: a conflict the user never hears about is data they can lose.
     report: say,
+    // Not while autosave is in error: storage may then hold a design autosave
+    // did not store ("Save version" stores through its own save), which the
+    // file lacks (amendment of 2026-12-09: what reading the file left out).
     holds: () =>
-      holding !== undefined && holding.link === link && holding.doc === ctx.autosave.lastStored(),
+      holding !== undefined &&
+      holding.link === link &&
+      holding.doc === ctx.autosave.lastStored() &&
+      ctx.autosave.getState().status !== 'error',
     // No write, check, link change or load here starts before `prior` has
     // ended (amendment of 2026-12-09: opened again).
     after: prior,
@@ -285,12 +292,23 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
     let doc: ExtrudoDocument;
     /** The file's design, as read. */
     let file: ExtrudoDocument;
+    /**
+     * What reading the file left out (a file from a newer Extrudo, damaged or
+     * missing fonts), said once the load has succeeded, as opening a file says it.
+     */
+    let notices: string[];
     try {
       const { bytes, modified } = await readFile(current.file);
       // No write-back runs until the link is on the loaded file: this is an
       // exclusive turn, which every write waits for.
       read = { modified, sha256: await sha256HexAsync(bytes) };
       const archive = readArchive(bytes);
+      // 'drops': the next write-back writes this design over the file, as a
+      // save over a stored project does (amendment of 2026-12-09: what
+      // reading the file left out).
+      notices = [loadNotice(archive, 'drops'), ...attachmentNotices(archive)].filter(
+        (notice): notice is string => notice !== undefined,
+      );
       // The bytes before the document that names them (ADR-0061 §2), so
       // their total is checked first.
       assertAttachmentBudget(archive.doc, archive.attachments);
@@ -376,6 +394,7 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       return;
     }
     ctx.notify('success', `Loaded ${current.file} from the linked folder.`);
+    for (const notice of notices) ctx.notify('info', notice, { lifetime: NOTICE_LIFETIME_MS });
   };
 
   /** Takes the file as it is now and writes over it. */

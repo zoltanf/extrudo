@@ -568,7 +568,8 @@ those titled "keeps what main does".
     Extrudo (ADR-0050): they are design, they stay in the file and are
     missing in the browser, and nothing is owed for them; the next write
     (after an edit) writes the file without them, as before this
-    amendment.
+    amendment (said after the load since the amendment "what reading the
+    file left out").
 - **While `holds()`, nothing is owed.** A save arms nothing and drops a
   throttled write still waiting (`quiet`); a write (a throttled one, a
   close's, one owed by a save during the load or by a failed attempt before
@@ -610,10 +611,11 @@ it relies on the load's own save reaching the sync before the load ends
   this computer's recompute makes bodies the other's did not (another app
   version), and the second fires only for a file written elsewhere (the
   writing app opens such a group on every change).
-- `ProjectStore.saveVersion` stores the design through its own `save`, not
+- (`ProjectStore.saveVersion` stores the design through its own `save`, not
   the autosaver, so after a failed autosave and a successful "Save version"
   storage can hold a newer design than `lastStored()` says; a close whose
-  flush also fails then skips a write it would have made before.
+  flush also failed then skipped a write: covered by the amendment "what
+  reading the file left out", `holds()` is false while autosave is in error.)
 - A close during a load whose restored design is not the file's: the load's
   own save no longer reaches the sync (the app stopped listening), so, as
   before this amendment, nothing may be written, and the file keeps the
@@ -877,3 +879,99 @@ registry. Given an autosaver at its first mount, the StrictMode cases fail.
   stores no design and writes nothing: Save As…'s flush takes a pending one
   before the export, and a later one is kept in the browser and reaches the
   file with the next write.
+
+## Amendment, 2026-12-09: what reading the file left out
+
+Load from disk reads the file with the lenient archive read (`readArchive`).
+A file saved by a newer Extrudo (another computer, through a synced folder)
+can carry keys and sheet items this version does not know, which the read
+leaves out (`dropped`), and a newer format version; an `attachments/` entry
+whose bytes don't match its name is left out too. Load from disk said only
+"Loaded <file> from the linked folder." What the other paths said:
+
+- opening a stored project (`loadProject`): core's `loadNotice(…, 'drops')`,
+  "This design was saved by a newer Extrudo (file format N; this version
+  reads M). K settings this version doesn't know were left out. Saving here
+  loses them; reload to update Extrudo first if you need them.";
+- Import…, opening a file from the linked folder on the home screen, and the
+  desktop's open of a file (`importFile`): `loadNotice(…, 'copy')`, ending
+  "The file itself is unchanged.", and `attachmentNotices` ("1 file in this
+  Extrudo file is damaged …", "1 font is missing from the file …"), shown by
+  the opened page as info toasts that stay 20 s;
+- the open check and the write-back look only at the file's time and hash,
+  never its content: a write writes this version's archive (this format
+  version, without the keys) over whatever the file holds.
+
+So after a Load from disk of such a file, the first write after an edit
+wrote the design without those keys over the file, and nobody was told.
+`apps/web/src/project/linkedRaces.test.ts`, section "Load from disk says what
+reading the file left out", shows it; its tests titled "1." fail on the code
+before this amendment, the others keep what it does.
+
+**Decision.**
+
+- **Load from disk says what the read left out**, after its "Loaded …"
+  message: each of `loadNotice(archive, 'drops')` and
+  `attachmentNotices(archive)`, as an info toast with the lifetime an open's
+  notices have (`NOTICE_LIFETIME_MS`, now in `actions.ts`). `'drops'`, not
+  `'copy'`: the next write-back writes the design over the file, as a save
+  writes over a stored project. A file of a newer format with nothing left out
+  says "Everything in it is known here. Saving here writes it in this
+  version's format.", as opening it does. Only a load that succeeded says it
+  (restored, stored, link recorded, not overtaken); a load that fails or is
+  abandoned says what it said before, and a file with nothing left out says
+  only "Loaded …".
+- **Nothing new keeps the keys.** Opening such a file from the linked folder
+  or on the desktop links the design to it and lets the next write drop them
+  too (see "Not covered"), so Load from disk does what opening does and says
+  it. The quiet load stays: `sameDesign` compares the restored design with
+  the document as read, which lacks the keys, so the file counts as holding
+  the stored design and nothing is written until autosave stores another
+  design (an edit, or the app's own change). The file keeps the keys until
+  then.
+- **`holds()` is false while autosave is in error.** "Save version" flushes
+  autosave and then stores the design through `ProjectStore.saveVersion`'s
+  own save, not the autosaver, so `Autosaver.lastStored()` does not know that
+  store. When the flush succeeds that changes nothing: the version stores the
+  document autosave just stored (`holds()` is unchanged, and a version is no
+  change of design, so nothing is owed; it reaches the file with the next
+  write, as before). The "before restoring" version is such a save too, and
+  Load from disk's own `Autosaver.store()` follows it. But when autosave is
+  in error, the flush stores nothing and the version stores the newer
+  design: after a quiet load, `holds()` still compared the loaded document
+  with `lastStored()`, so a close whose flush also failed wrote nothing and
+  the file missed a design the browser held. The test "after a quiet Load
+  from disk: storage holds the version's design, so the close writes it to
+  the file" fails on the code before this amendment.
+
+**Rejected.** Making `holding` false for a file whose read left keys out: the
+load's own save would then be owed, so the design without the keys would be
+written over the file right after the load, with no edit, before the user
+could read the notice and update Extrudo. Telling the autosaver about a
+version's store (`lastStored()` set by `saveVersion`): it races with an
+autosave running at the same time, for a case the status already tells.
+
+**Notes.**
+
+- Closing a design right after a change, while the model still computes,
+  forces the pending thumbnail (`Autosaver.flush`): the viewport then still
+  shows the bodies from before the change (a recompute replaces them whole),
+  so the stored picture is that one, or none is taken when the 3D view has
+  already gone, leaving the one stored before; the next open takes none of
+  its own (only a design with no thumbnail gets one), so the picture stays one
+  change behind until the next stored change takes one, and the close write
+  carries it into the linked file. Not fixed: repairing it needs to know a
+  stored picture is behind (a marker kept with it) or a new picture on every
+  open.
+
+**Not covered.**
+
+- Opening a file from a newer Extrudo from the linked folder (home screen)
+  or on the desktop says "The file itself is unchanged." and links the design
+  to the file; the first write after an edit leaves the keys out of the file.
+- Keys this version does not know never travel through a round trip: no path
+  keeps them for the next write.
+- (`ProjectStore.saveVersion` storing outside the autosaver, from the
+  amendment "Load from disk takes the file's design": covered above for the
+  file; `lastStored()` can still be older than storage while autosave is in
+  error.)

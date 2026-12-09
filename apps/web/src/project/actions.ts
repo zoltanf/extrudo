@@ -81,6 +81,12 @@ export function createTutorialProject(platform: Platform): Promise<ProjectId> {
  */
 const openNotices = new Map<string, string[]>();
 
+/**
+ * How long a message about what reading a file left out stays (it is long, and
+ * it is in the history after): on open, and after Load from disk.
+ */
+export const NOTICE_LIFETIME_MS = 20_000;
+
 export function noteOnOpen(id: ProjectId, message: string): void {
   openNotices.set(id, [...(openNotices.get(id) ?? []), message]);
 }
