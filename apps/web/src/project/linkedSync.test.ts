@@ -282,11 +282,28 @@ describe('linkedSync (P4-09, ADR-0065 §3)', () => {
     });
   });
 
-  it('a closing project writes whatever the throttle says', async () => {
+  it('a closing project writes an owed save whatever the throttle says', async () => {
     const t = setup();
     await t.sync.saved();
     t.advance(100);
+    await t.sync.saved();
     expect(await t.sync.flush()).toMatchObject({ kind: 'written' });
+    expect(t.writes).toHaveLength(2);
+  });
+
+  it('a closing project with nothing owed writes nothing', async () => {
+    const t = setup();
+    await t.sync.saved();
+    t.advance(100);
+    expect(await t.sync.flush()).toEqual({ kind: 'skipped' });
+    expect(t.writes).toHaveLength(1);
+  });
+
+  it('a closing project writes what the caller stored without a save', async () => {
+    const t = setup();
+    await t.sync.saved();
+    t.advance(100);
+    expect(await t.sync.flush(true)).toMatchObject({ kind: 'written' });
     expect(t.writes).toHaveLength(2);
   });
 });

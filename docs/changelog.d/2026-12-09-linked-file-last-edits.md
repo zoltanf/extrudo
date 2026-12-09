@@ -1,1 +1,1 @@
-- 2026-12-09 · **Linked files always get your last edits**: an edit saved, or a design closed, while its linked file was being written is now written to the file too, instead of waiting for the next save.
+- 2026-12-09 · **Linked files**: an edit saved, or a design closed, while its file was being written is now written to the file afterwards; Save As… no longer goes back to the old file when a write was running; Load from disk no longer says "changed on disk" twice; and opening the same file twice in quick succession no longer makes two copies.

@@ -18,6 +18,9 @@ import type { ToastOptions } from '../design-system';
 import type { ExternalFiles, FolderFile, LinkedFolders } from '../platform';
 import { createLinkedProject, type LinkedProject } from './linkedFolder';
 
+/** An autosave with nothing left to save. */
+const savedState = () => ({ status: 'saved' as const, error: undefined, savedAt: undefined });
+
 /** A folder of files in a Map, with the clock the File System Access API gives. */
 function fakeFolder(name = 'Designs') {
   const files = new Map<string, { bytes: Uint8Array; modified: number }>();
@@ -74,7 +77,7 @@ async function setup(folder = fakeFolder()) {
     folders: folder.folders,
     projects,
     store,
-    autosave: { flush: async () => {} },
+    autosave: { flush: async () => {}, getState: savedState },
     notify: (tone, text, options) => notifications.push({ tone, text, options }),
     restore: async (doc, label) => {
       restored.push({ doc, label });
@@ -365,7 +368,7 @@ describe('an external-linked project (P6-01 slice 2, finding 3)', () => {
       externalFiles,
       projects,
       store,
-      autosave: { flush: async () => {} },
+      autosave: { flush: async () => {}, getState: savedState },
       notify: (tone, text, options) => notifications.push({ tone, text, options }),
       restore: async (doc, label) => {
         restored.push({ doc, label });

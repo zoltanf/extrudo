@@ -44,7 +44,7 @@ export interface LinkedContext {
   projects: ProjectStore;
   store: DocumentStore;
   /** The browser's own save, flushed before the file is written so the two agree. */
-  autosave: Pick<Autosaver, 'flush'>;
+  autosave: Pick<Autosaver, 'flush' | 'getState'>;
   /** The link in the project index, as the app read it while opening. */
   link?: LinkedFile;
   /** Says something to the user. */
@@ -67,7 +67,11 @@ export interface LinkedProject {
   opened(): Promise<void>;
   /** Called after each successful autosave; writes at most once every 10 s. */
   afterSave(): Promise<void>;
-  /** A last write, whatever the throttle says (the project is closing). */
+  /**
+   * The project is closing: one last write, whatever the throttle says, if
+   * the file is owed anything (see `LinkSync.flush`); after it, saves and a
+   * conflict toast's buttons do nothing.
+   */
   close(): Promise<LinkOutcome>;
   /**
    * Links the open project to a file written elsewhere (desktop Save As…), in
@@ -109,6 +113,8 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
    * tries again) says it once, not a toast per save; a written file clears it.
    */
   let lastError: string | undefined;
+  /** The project closed: a conflict toast's buttons no longer act on it. */
+  let closed = false;
   /**
    * The link is in the project index, not the document (ADR-0065 §3), so it is
    * read when the project opens. A write waits for it: the first autosave must
@@ -172,7 +178,7 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
   } satisfies LinkContext);
 
   /** A conflict only matters while the file is still linked and still differs. */
-  const applies = () => conflict !== undefined && link?.file === conflict?.file;
+  const applies = () => !closed && conflict !== undefined && link?.file === conflict?.file;
 
   /** What an outcome means to the user: a conflict with two answers, or a message. */
   function say(outcome: LinkOutcome): LinkOutcome {
@@ -227,6 +233,14 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       // A whole document in one undo step: end whatever holds a transaction.
       endBeforeRestore();
       await ctx.restore({ ...archive.doc, id }, current.file);
+      // The stored design is the restored one before the link moves to the
+      // file: the restore saves the design as it was first (keeping it as a
+      // version), autosave would store the restored one only after its delay,
+      // and a write-back owed by a save during this stretch, or a close's,
+      // builds its archive from the stored design. Autosave first, so its own
+      // save of the old design can't land after ours.
+      await ctx.autosave.flush();
+      await ctx.projects.save(ctx.store.getState().doc);
       // The file as read is now ours, so the next save writes it rather than
       // finding the same change again.
       link = {
@@ -246,18 +260,23 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
   const overwrite = async (): Promise<void> => {
     const current = conflict;
     if (!current || !applies()) return;
+    // The buttons are spent at the click.
     conflict = undefined;
+    const clickedOn = link;
     // The file as it is on disk is what we take over, so the write doesn't see
-    // its own change as someone else's.
-    await sync.exclusive(async () => {
+    // its own change as someone else's. Only if the project is still linked
+    // as it was at the click: a Save As… or a close that came first wins.
+    const takes = await sync.exclusive(async () => {
+      if (closed || link !== clickedOn) return false;
       link = {
         file: current.file,
         modified: current.onDisk,
         ...(link?.external ? { external: true as const } : {}),
       };
       await ctx.projects.link(id, link);
+      return true;
     });
-    await sync.flush();
+    if (takes) await sync.writeNow();
   };
 
   return {
@@ -274,9 +293,14 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       await sync.saved();
     },
     async close(): Promise<LinkOutcome> {
+      closed = true;
       await ready;
+      // The app stops listening to autosave before it closes the project
+      // (`useLinkedFolder`), so a design autosave stores now reports no save:
+      // it is owed all the same.
+      const unsaved = ctx.autosave.getState().status !== 'saved';
       await ctx.autosave.flush();
-      return sync.flush();
+      return sync.flush(unsaved);
     },
     async adopt(next) {
       await ready;

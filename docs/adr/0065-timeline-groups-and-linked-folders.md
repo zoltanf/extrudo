@@ -379,26 +379,63 @@ amendment:
 
 **Decision.**
 
-- **One thing at a time.** `createLinkSync` queues its writes, its check,
-  `link(file)` and the new `exclusive(fn)`. Each starts when the one before it
-  has finished, its link included. `adopt`, "Load from disk" and Overwrite's
-  link change run through `exclusive`.
-- **A save during a write is owed one trailing write.** However many saves
-  come while something runs, there is one more write after it. It goes through
-  the throttle like any save, counted from the end of the write that ran.
-- **A close is never held by the throttle.** A close (`flush`) during a write
-  queues one write right after it and resolves when that is written. Later
-  closes join it.
-- **No write without a change.** A write clears what is owed just before it
-  builds its archive, so a save that came before that adds no second write. It
-  also cancels the throttle's waiting write, which would only write the same
-  state again.
+- **One queue per open design.** `createLinkSync` queues its writes, its
+  check, `link(file)` and the new `exclusive(fn)`. Each starts when the one
+  before it has finished, its link included. The link changes run through
+  `exclusive`: Save As…'s (`adopt`; the new file was written elsewhere, only
+  the link changes here), "Load from disk" and Overwrite's. `fn` never waits
+  for a write of the same sync, which would wait for itself.
+- **Owed.** The file is owed a write when a save came after the last write
+  built its archive, or when a throttled write still waits. A write clears
+  the first just before it builds its archive (a save that came before that
+  is in the bytes) and cancels the second (it would write the same state
+  again).
+- **A save during a turn is owed one trailing write.** However many saves
+  come while something runs, there is one more write after it, through the
+  throttle like any save.
+- **The throttle counts from the last write attempt**, whatever its outcome:
+  written, refused for a change on disk, or failed. No write follows a
+  conflict or an error at once; the first save after ten quiet seconds writes
+  at once.
+- **A close writes if and only if something is owed**, or if autosave stored
+  something during the close itself: the app stops listening to autosave
+  before it closes the project, so that save reports nothing. The write comes
+  after whatever runs, whatever the throttle says, and the close resolves
+  with its outcome (an error included, the link then unchanged). With nothing
+  owed it resolves, skipped, when what runs has ended. A waiting throttled
+  write is cancelled at the close; after it, saves do nothing and no timer
+  is armed.
+- **After a close, a conflict toast's buttons do nothing** (`available` is
+  false, and a click that comes anyway is ignored).
+- **Load from disk stores the loaded design before it moves the link.** The
+  restore keeps the design as it was as a version first, which flushes
+  autosave: the stored design is the old one, and autosave would store the
+  loaded one only after its delay. Inside the exclusive stretch, after the
+  restore, the load flushes autosave and stores the design itself, then
+  records the link. Every write after the stretch (one owed by a save during
+  it, a close's) builds its archive from the loaded design, and finds the
+  link on the file as read, so it says nothing about a change. Autosave's
+  flush and the store's save never wait for the sync, and the write-back a
+  finished save starts is not awaited (`useLinkedFolder`), so the stretch
+  cannot wait for itself.
+- **Overwrite checks again in its turn.** The click spends the conflict; the
+  link change runs in `exclusive` only if the project is still open and still
+  linked as it was at the click (a Save As… queued before it wins). Then one
+  write, joined to any write already queued, so it writes once.
 - **Every write checks the file first**, trailing writes included, against the
   link as it is when the write starts.
 - **No new toast.** A second "Save to Linked Folder" for the file already
   linked is skipped, without a message.
 - **Opens join.** `openExternalFile` joins an open of the same path that is
   still on its way.
+
+**Not covered.** The queue is per open design in one tab. Two tabs with the
+same design open, or a design opened again while its close write still runs,
+each have their own queue and are not coordinated. A step that never settles
+(a write hung on a network drive) now holds up every other linked-file action
+of that design (saves, Save As…'s link, Load from disk, Overwrite, close); on
+the code before this amendment it held up only the write-backs and the close.
+No timeout is added here.
 
 **Rejected.** A per-write version counter checked when the link is recorded.
 It would still let two writes reach the file in either order; one queue makes
