@@ -1,0 +1,1 @@
+- 2026-12-09 · **Linked files: opening a newer file says what saving loses**: opening a design saved by a newer Extrudo from the linked folder, or opening such a file on the desktop, no longer says "The file itself is unchanged."; it says that saving here loses what this version left out, since the design writes back to that file (Import… still says the file is unchanged).

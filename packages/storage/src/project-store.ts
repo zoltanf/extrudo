@@ -586,7 +586,7 @@ export function createProjectStore(options: ProjectStoreOptions): ProjectStore {
     },
     async importFile(file, options) {
       const archive = readArchive(new Uint8Array(await file.arrayBuffer()));
-      const notice = loadNotice(archive, 'copy');
+      const notice = loadNotice(archive, options?.saving ?? 'copy');
       if (notice) options?.onNotice?.(notice);
       for (const message of attachmentNotices(archive)) options?.onNotice?.(message);
       const { doc, thumbnail, versions, attachments } = archive;

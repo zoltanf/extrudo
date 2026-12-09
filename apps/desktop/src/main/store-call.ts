@@ -41,6 +41,8 @@ async function runStoreCall(
       const notices: string[] = [];
       const value = await store.importFile(new Blob([args[0] as Uint8Array<ArrayBuffer>]), {
         onNotice: (message) => notices.push(message),
+        // Only the two words the store knows; anything else is an Import….
+        saving: args[1] === 'drops' ? 'drops' : 'copy',
       });
       return { value, notices } satisfies Noticed<unknown>;
     }

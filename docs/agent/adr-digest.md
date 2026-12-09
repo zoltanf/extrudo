@@ -1748,10 +1748,14 @@ notices), after "Loaded <file> from the linked folder."; never `'copy'` there
 never at the open check or Overwrite. A file with nothing left out says only
 "Loaded …". Nothing keeps unknown keys: the quiet load still holds
 (`sameDesign` compares with the document as read, without the keys) and the
-first write after an edit leaves them out, as opening such a file from the
-linked folder or the desktop does (which still says "The file itself is
-unchanged."); never make `holding` false for such a file (the load's own save
-would write the file at once, without the keys). **`holds()` is also false while
+first write after an edit leaves them out; never make `holding` false for
+such a file (the load's own save would write the file at once, without the
+keys; the brief's condition asking for it is deliberately not met). **An open
+that links the design to the file it read** (`openLinkedFile`, the home
+screen's linked folder; `openExternalFile` unless gzipped) passes
+`importFile(…, { saving: 'drops' })` (`ImportOptions`; over the desktop bridge
+an optional second argument, main takes only `'drops'`); a copy (Import…, an
+`.extrudo.gz`) keeps the default `'copy'`, "The file itself is unchanged.". **`holds()` is also false while
 autosave's status is `error`**: "Save version" stores outside the autosaver, so
 storage can then hold a design `lastStored()` does not know, which the close
 must write.

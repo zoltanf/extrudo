@@ -921,14 +921,30 @@ before this amendment, the others keep what it does.
   (restored, stored, link recorded, not overtaken); a load that fails or is
   abandoned says what it said before, and a file with nothing left out says
   only "Loaded …".
-- **Nothing new keeps the keys.** Opening such a file from the linked folder
-  or on the desktop links the design to it and lets the next write drop them
-  too (see "Not covered"), so Load from disk does what opening does and says
-  it. The quiet load stays: `sameDesign` compares the restored design with
-  the document as read, which lacks the keys, so the file counts as holding
-  the stored design and nothing is written until autosave stores another
-  design (an edit, or the app's own change). The file keeps the keys until
-  then.
+- **An open that links the design to the file it read says the same.**
+  Opening a file from the linked folder (home screen, `openLinkedFile`, moved
+  out of `LinkedFolderSection` into `actions.ts`) and the desktop's open of a
+  file (`openExternalFile`, unless gzipped) link the new design to that very
+  file, so its next write-back goes over it: they said "The file itself is
+  unchanged.", true only until the first write after an edit. They now ask
+  `importFile` for the `'drops'` wording (`ImportOptions.saving`, through the
+  desktop's bridge as an optional second argument, which main takes only as
+  `'drops'`, anything else as `'copy'`). Import… and the desktop's open of an
+  `.extrudo.gz` make a copy linked to nothing and keep `'copy'`, word for
+  word. What those paths store, link and write is unchanged.
+- **Nothing new keeps the keys.** Load from disk and the linked opens let the
+  next write drop them, and now say so. The quiet load stays: `sameDesign`
+  compares the restored design with the document as read, which lacks the
+  keys, so the file counts as holding the stored design and nothing is
+  written until autosave stores another design (an edit, or the app's own
+  change). The file keeps the keys until then.
+- **The brief's condition that such a file must not count as holding the
+  stored design is deliberately not met** (decided by the owner): if it did
+  not, the load's own save would be owed, and the design without the keys
+  would be written over the file right after the load, with no edit, before
+  the user could read the notice and update Extrudo. Guarded by the test "3.
+  keeps what main does: a file whose read left keys out takes no write the
+  user didn't make".
 - **`holds()` is false while autosave is in error.** "Save version" flushes
   autosave and then stores the design through `ProjectStore.saveVersion`'s
   own save, not the autosaver, so `Autosaver.lastStored()` does not know that
@@ -966,11 +982,14 @@ autosave running at the same time, for a case the status already tells.
 
 **Not covered.**
 
-- Opening a file from a newer Extrudo from the linked folder (home screen)
-  or on the desktop says "The file itself is unchanged." and links the design
-  to the file; the first write after an edit leaves the keys out of the file.
-- Keys this version does not know never travel through a round trip: no path
-  keeps them for the next write.
+- The first write after an edit still leaves out of the file what this
+  version does not know (after Load from disk or a linked open); the notice
+  says so, nothing prevents it. Two options stay open:
+  - no write-back to a file from a newer version until the user confirms it
+    (the link would remember that the file was newer when read);
+  - keeping keys this version does not know through a round trip, so the
+    next write puts them back (a change to how documents are read and
+    written).
 - (`ProjectStore.saveVersion` storing outside the autosaver, from the
   amendment "Load from disk takes the file's design": covered above for the
   file; `lastStored()` can still be older than storage while autosave is in

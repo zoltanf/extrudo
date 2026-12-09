@@ -87,6 +87,28 @@ describe('ProjectStore', () => {
     expect(notices[0]).toMatch(/left out\. The file itself is unchanged\.$/);
   });
 
+  it('imports a newer file for a caller that links it to the file: says that saving loses what was left out, and stores the same (ADR-0065, amendment of 2026-12-09)', async () => {
+    const d = { ...doc('Bracket'), formatVersion: 3, grid: { step: 5 } };
+    const bytes = zipSync({
+      'manifest.json': strToU8('{"format":"extrudo","formatVersion":3}'),
+      'document.json': strToU8(JSON.stringify(d)),
+    }) as Uint8Array<ArrayBuffer>;
+    const linked = setup().store;
+    const notices: string[] = [];
+    const summary = await linked.importFile(new Blob([bytes]), {
+      onNotice: (m) => notices.push(m),
+      saving: 'drops',
+    });
+    expect(notices).toEqual([
+      "This design was saved by a newer Extrudo (file format 3; this version reads 2). 1 setting this version doesn't know was left out. Saving here loses them; reload to update Extrudo first if you need them.",
+    ]);
+    // What is stored does not depend on the wording.
+    const copy = setup().store;
+    const plain = await copy.importFile(new Blob([bytes]));
+    expect(summary).toEqual(plain);
+    expect(await linked.load(summary.id)).toEqual(await copy.load(plain.id));
+  });
+
   it('saves and loads a document, stamping modified and the app version', async () => {
     const { store } = setup();
     const d = doc('Bracket');

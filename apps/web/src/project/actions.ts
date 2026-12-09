@@ -28,7 +28,13 @@ import {
 } from '@extrudo/storage';
 import { appNotifications } from '../design-system/notifications';
 import { importAccept, requestModelImport } from '../features/import';
-import { type OpenedFile, type Platform, type Preferences, safeFileName } from '../platform';
+import {
+  type LinkedFolders,
+  type OpenedFile,
+  type Platform,
+  type Preferences,
+  safeFileName,
+} from '../platform';
 import { isConvertibleCad } from '../platform/cad';
 import { navigate, projectHref } from '../routes';
 import { APP_VERSION } from '../version';
@@ -884,6 +890,32 @@ export function openExternalFile(platform: Platform, file: OpenedFile): Promise<
   return open;
 }
 
+/**
+ * Opens a file from the linked folder as a new project linked to it (the
+ * home screen's "Linked folder", ADR-0065 §3) and keeps what reading it left
+ * out for the project's page. Linked to the file, its next write-back goes
+ * over it, so the notice says what saving loses, not that the file stays
+ * unchanged (amendment of 2026-12-09: what reading the file left out).
+ */
+export async function openLinkedFile(
+  platform: Platform,
+  folders: LinkedFolders,
+  name: string,
+): Promise<ProjectSummary> {
+  const folder = await folders.current();
+  if (!folder) throw new Error('There is no linked folder.');
+  const { bytes, modified } = await folder.read(name);
+  const notices: string[] = [];
+  const summary = await platform.projects.importFile(new Blob([bytes as Uint8Array<ArrayBuffer>]), {
+    onNotice: (message) => notices.push(message),
+    saving: 'drops',
+  });
+  // The link lives in the project index, not the document (ADR-0065 §3).
+  await platform.projects.link(summary.id, { file: name, modified });
+  for (const notice of notices) noteOnOpen(summary.id, notice);
+  return summary;
+}
+
 /** The external opens on their way, by path. */
 const opening = new Map<string, Promise<ProjectSummary>>();
 
@@ -909,6 +941,10 @@ async function openNow(platform: Platform, file: OpenedFile): Promise<ProjectSum
     new Blob([file.bytes as Uint8Array<ArrayBuffer>]),
     {
       onNotice: (message) => notices.push(message),
+      // Linked to the path, the next write-back goes over the file read: a
+      // gzipped copy is not linked, so it stays as it is (ADR-0065, amendment
+      // of 2026-12-09: what reading the file left out).
+      saving: gzipped ? 'copy' : 'drops',
     },
   );
   if (!gzipped) {
