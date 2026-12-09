@@ -20,6 +20,7 @@ import type {
 } from '@extrudo/fcstd';
 import {
   ArchiveError,
+  type LinkedFile,
   type ProjectId,
   ProjectNotFoundError,
   type ProjectSummary,
@@ -31,6 +32,7 @@ import { type OpenedFile, type Platform, type Preferences, safeFileName } from '
 import { isConvertibleCad } from '../platform/cad';
 import { navigate, projectHref } from '../routes';
 import { APP_VERSION } from '../version';
+import type { Autosaver } from './autosave';
 import type { BodyCheck, BodyCheckResult } from './f3dCheck';
 import type { ImportRunner } from './f3dImport';
 import type { FcstdImported, FcstdImportRunner } from './fcstdImport';
@@ -808,6 +810,55 @@ export async function exportProject(platform: Platform, id: ProjectId, name: str
   const fileName = safeFileName(name, FILE_EXTENSION);
   platform.files.download(file, fileName);
   return fileName;
+}
+
+/**
+ * Desktop "Save As…" (P6-01 slice 2): stores what is unsaved, writes the
+ * project to a path the user picks, and links the design to that file, the
+ * way a linked folder does (ADR-0065 §3): through the open linked project
+ * where there is one (`adopt`, issue #155), else in the index only. Answers
+ * the chosen file's name (the last part of its path, possibly empty), or
+ * `undefined` when the user cancelled.
+ *
+ * The document the new file is built from is the one autosave stored last,
+ * taken before the export: `adopt` compares it with the stored design when
+ * the link moves, so the new file is owed nothing while it holds that design,
+ * and is owed a design stored since (ADR-0065, amendment of 2026-12-09: Save
+ * As…). A save that lands during the export makes that comparison owe one
+ * write the file may already have: never one too few.
+ */
+export async function saveProjectAs(
+  platform: Platform,
+  id: ProjectId,
+  {
+    autosave,
+    name,
+    adopt,
+  }: {
+    autosave: Pick<Autosaver, 'flush' | 'lastStored'> | undefined;
+    /** The design's name as it is when the file is written. */
+    name: () => string;
+    adopt: ((link: LinkedFile, exported: ExtrudoDocument | undefined) => Promise<void>) | undefined;
+  },
+): Promise<string | undefined> {
+  const saveAs = platform.files.saveAs;
+  if (!saveAs) return undefined;
+  await autosave?.flush();
+  const exported = autosave?.lastStored();
+  const fileName = safeFileName(name(), FILE_EXTENSION);
+  const bytes = await platform.projects.exportFile(id);
+  const result = await saveAs(bytes, fileName);
+  if (!result) return undefined;
+  const link: LinkedFile = {
+    file: result.path,
+    modified: result.modified,
+    sha256: await sha256HexAsync(new Uint8Array(await bytes.arrayBuffer())),
+    external: true,
+  };
+  // Through the open project where there is one, or the file isn't
+  // written back until the design is opened again (issue #155).
+  await (adopt ? adopt(link, exported) : platform.projects.link(id, link));
+  return result.path.split(/[\\/]/).pop() ?? fileName;
 }
 
 /**

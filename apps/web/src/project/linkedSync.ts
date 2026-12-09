@@ -32,10 +32,11 @@
  * at the file first, against the link as it is when the write starts.
  *
  * Nothing is owed while the file holds the stored design (`holds`: Load
- * from disk read it, and no other design has been stored since): what
- * was owed before is not written, a save arms nothing and a write writes
- * nothing, so the file stays as it was read until the stored design changes,
- * by an edit or by the app itself (amendment of 2026-12-09, Load from disk).
+ * from disk read it, or Save As… wrote it, and no other design has been
+ * stored since): what was owed before is not written, a save arms nothing
+ * and a write writes nothing, so the file stays as it was read or written
+ * until the stored design changes, by an edit or by the app itself
+ * (amendments of 2026-12-09, Load from disk and Save As…).
  */
 import { FILE_EXTENSION } from '@extrudo/core';
 import { type LinkedFile, sha256HexAsync } from '@extrudo/storage';
@@ -98,9 +99,9 @@ export interface LinkContext {
   report?(outcome: LinkOutcome): void;
   /**
    * Whether the file already holds the stored design: Load from disk read
-   * it, and no other design has been stored since. Then nothing is
-   * owed: what was owed before is not written, a save arms no write and a
-   * write writes nothing. Without it, never.
+   * it, or Save As… wrote it, and no other design has been stored since.
+   * Then nothing is owed: what was owed before is not written, a save arms
+   * no write and a write writes nothing. Without it, never.
    */
   holds?(): boolean;
   /**

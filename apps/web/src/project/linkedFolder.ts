@@ -87,9 +87,15 @@ export interface LinkedProject {
   /**
    * Links the open project to a file written elsewhere (desktop Save As…), in
    * the index and here, so the next autosave writes it. The link is otherwise
-   * read only when the project opens.
+   * read only when the project opens. `exported` is the document the new file
+   * was built from: `Autosaver.lastStored()` taken before the export
+   * (`undefined`: autosave had stored nothing yet). While the stored design is
+   * still that document, the new file holds it and nothing is owed to it; a
+   * design stored since (while Save As… was finishing) is owed to it. The
+   * index is written first: if that fails, nothing here changes, what was
+   * owed to the old file stays owed to it, and the error is thrown.
    */
-  adopt(next: LinkedFile): Promise<void>;
+  adopt(next: LinkedFile, exported: ExtrudoDocument | undefined): Promise<void>;
   /**
    * Writes `<project name>.extrudo` into the folder and links the project to
    * it. Refuses a name that is already there (ADR-0065 §3).
@@ -127,15 +133,17 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
   /** The project closed: a conflict toast's buttons no longer act on it. */
   let closed = false;
   /**
-   * The design Load from disk put in and the link it recorded, kept only
-   * when that design is the file's (`sameDesign`): while the stored design
+   * A document the linked file holds and the link that says so: the design
+   * Load from disk put in and the link it recorded, kept only when that
+   * design is the file's (`sameDesign`), or the document Save As… exported
+   * and the link to its new file (`adopt`). While the stored design
    * (autosave's last save) and the link are both still these, the file holds
    * the stored design, and nothing is owed to it (`LinkContext.holds`). A
    * document is replaced, never changed in place, so a change after the load
-   * (an edit, or one the app makes itself) is another document once autosave
-   * stores it.
+   * or the export (an edit, or one the app makes itself) is another document
+   * once autosave stores it.
    */
-  let loaded: { doc: ExtrudoDocument; link: LinkedFile } | undefined;
+  let holding: { doc: ExtrudoDocument; link: LinkedFile } | undefined;
   /** Whether the link has been read from the index. */
   let known = false;
   /**
@@ -219,7 +227,7 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
     // later: a conflict the user never hears about is data they can lose.
     report: say,
     holds: () =>
-      loaded !== undefined && loaded.link === link && loaded.doc === ctx.autosave.lastStored(),
+      holding !== undefined && holding.link === link && holding.doc === ctx.autosave.lastStored(),
     // No write, check, link change or load here starts before `prior` has
     // ended (amendment of 2026-12-09: opened again).
     after: prior,
@@ -357,7 +365,7 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       // nothing). When it is not (the restore never lowers the annotation
       // counter, normalizes groups and takes no blank name), the load's own
       // save stays owed, so the file gets the design.
-      if (same) loaded = { doc, link: next };
+      if (same) holding = { doc, link: next };
     } catch (error) {
       // Loaded and stored, but still linked as before: the next write finds
       // the change again.
@@ -437,11 +445,15 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       }
       return done;
     },
-    async adopt(next) {
+    async adopt(next, exported) {
       await ready;
       // After a write to the old file that is on its way, whose link would
       // otherwise land after this one (amendment of 2026-12-09).
       await sync.exclusive(async () => {
+        // The index first, so the link in memory never runs ahead of it (as
+        // in Load from disk and Overwrite): if the record fails, nothing
+        // below changes, and whatever was owed is still owed to the old file.
+        await ctx.projects.link(id, next);
         link = next;
         // What was said about the old file no longer applies to the new one.
         conflict = undefined;
@@ -449,7 +461,22 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
         // Save As… just wrote the new file: a failed write to the old one is
         // owed to nobody.
         sync.forgetFailure();
-        await ctx.projects.link(id, next);
+        // The new file holds the design Save As… exported: while that is
+        // still the stored design, nothing is owed to it (a save owed to the
+        // old file, a throttled write waiting), and the first write comes
+        // with the next design autosave stores. A design stored since the
+        // export (while the file was written and hashed, or this waited for
+        // its turn: the app's own changes after a recompute, an edit through
+        // the agent bridge, an edit right after the dialog closed) is not in
+        // the new file: owed, as a save during this turn, one write after it,
+        // through the throttle, even when its own write-back went to the old
+        // file or found a change there.
+        const stored = ctx.autosave.lastStored();
+        if (exported !== undefined && stored === exported) {
+          holding = { doc: exported, link: next };
+        } else if (stored !== exported) {
+          void sync.saved();
+        }
       });
     },
     linkNow() {

@@ -4,7 +4,7 @@
  * the shell, because it owns autosave. Where the browser has no folder to link
  * (`platform.folders`), nothing here exists and the app behaves as it did.
  */
-import type { DocumentStore } from '@extrudo/core';
+import type { DocumentStore, ExtrudoDocument } from '@extrudo/core';
 import type { LinkedFile, ProjectId } from '@extrudo/storage';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ToastOptions } from '../design-system';
@@ -31,9 +31,10 @@ export interface LinkedFolderHandle {
   linkNow?: () => void;
   /**
    * Links the open project to a file Save As… wrote, so it is written back
-   * from the next autosave on. Absent where there is no linked project.
+   * from the next autosave on; `exported` is the document the file was built
+   * from (`LinkedProject.adopt`). Absent where there is no linked project.
    */
-  adopt?: (link: LinkedFile) => Promise<void>;
+  adopt?: (link: LinkedFile, exported: ExtrudoDocument | undefined) => Promise<void>;
 }
 
 export function useLinkedFolder(props: LinkedFolderProps): LinkedFolderHandle {
@@ -84,6 +85,9 @@ export function useLinkedFolder(props: LinkedFolderProps): LinkedFolderHandle {
   // A last write when the project closes (ADR-0065 §3): the design may have
   // moved since the last autosave, or the trailing write may still be waiting.
   // And a check when it opens: the file may have changed since (issue #155).
+  // The close here is final: this relies on the autosaver, and with it the
+  // project, existing only after the page's first mount (`useAutosave` makes
+  // it in an effect), so StrictMode's extra cleanup on that mount has no project to close.
   useEffect(() => {
     if (!project || !autosave) return;
     void project.opened();
@@ -99,8 +103,8 @@ export function useLinkedFolder(props: LinkedFolderProps): LinkedFolderHandle {
   // A Save As… link (issue #155): the project now has a file, so the folder's
   // "Save to Linked Folder" is no longer offered either.
   const adopt = useCallback(
-    async (link: LinkedFile) => {
-      await project?.adopt(link);
+    async (link: LinkedFile, exported: ExtrudoDocument | undefined) => {
+      await project?.adopt(link, exported);
       setCanLink(false);
     },
     [project],

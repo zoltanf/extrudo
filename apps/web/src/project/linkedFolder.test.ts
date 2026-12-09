@@ -419,12 +419,16 @@ describe('an external-linked project (P6-01 slice 2, finding 3)', () => {
     await t.project.opened();
     const saved = t.disk.get(path);
     if (!saved) throw new Error('not on disk');
-    await t.project.adopt({
-      file: path,
-      modified: saved.modified,
-      sha256: sha256Hex(saved.bytes),
-      external: true,
-    });
+    // The test's autosave stored nothing in this page.
+    await t.project.adopt(
+      {
+        file: path,
+        modified: saved.modified,
+        sha256: sha256Hex(saved.bytes),
+        external: true,
+      },
+      undefined,
+    );
     t.store.getState().dispatch(renameDocument({ name: 'Wall hook' }));
     await t.projects.save(t.store.getState().doc);
     t.passThrottle();
