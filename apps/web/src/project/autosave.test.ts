@@ -324,7 +324,26 @@ describe('storeWith: a store made on its behalf (ADR-0065, amendment of 2026-12-
     expect(autosaver.lastStored()).toBe(before);
   });
 
-  it('a save of its own that starts meanwhile keeps its document recorded', async () => {
+  it('a save of its own that fails meanwhile stored nothing: the store is recorded', async () => {
+    const projects = memoryProjectStore();
+    const { store, autosaver, rename } = await setup(projects);
+    rename('Plate');
+    const doc = store.getState().doc;
+    const save = vi.spyOn(projects, 'save');
+    await autosaver.storeWith(async (d) => {
+      save.mockRejectedValueOnce(new Error('full'));
+      await autosaver.flush();
+      expect(autosaver.getState().status).toBe('error');
+      await projects.save(d);
+    });
+    expect(autosaver.lastStored()).toBe(doc);
+  });
+
+  // Storage may then hold the store's older document while `lastStored()` is
+  // autosave's later one (which write landed last is not known). That side is
+  // safe: the later document is no document a linked file is held to, so the
+  // file is owed a write of what storage holds, never skipped wrongly.
+  it('a save of its own that succeeds meanwhile keeps its document recorded', async () => {
     const projects = memoryProjectStore();
     const { store, autosaver, rename } = await setup(projects);
     await autosaver.storeWith(async (d) => {

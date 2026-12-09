@@ -26,11 +26,13 @@ export interface VersionContext {
 export const versionLabel = (v: Pick<VersionSummary, 'number'>) => `V${v.number}`;
 
 /**
- * Saves the design as it is now as its next version. Waits for autosave
- * first, then stores through it (`Autosaver.storeWith`), so the two never
- * write at once and the autosaver knows the design the version's store wrote:
- * a linked file holds the stored design only by that (ADR-0065, amendment of
- * 2026-12-09: what reading the file left out).
+ * Saves the design as it is now as its next version. Waits for autosave's
+ * save on its way first, so the version holds what autosave stored, then
+ * stores through `Autosaver.storeWith`, so the autosaver knows the design the
+ * version's store wrote: a linked file holds the stored design only by that
+ * (ADR-0065, amendment of 2026-12-09: what reading the file left out). An edit
+ * during the version's store arms autosave as usual; its save may run beside
+ * the version's, and storage's entry lock orders the two writes.
  */
 export async function saveVersion(
   ctx: VersionContext,

@@ -924,13 +924,16 @@ before this amendment, the others keep what it does.
   only the document, into a project whose storage may hold the font by hash
   already; so Load from disk counts the fonts the loaded document names that
   neither the archive nor the project's storage holds.
-- **Said whenever the page now holds the file's design**: after "Loaded …",
-  and also after "Loaded …, but couldn't store it in this browser" and
-  "Loaded …, but couldn't record it as the linked file" (the design is on
-  screen; the conflict that follows offers Overwrite, which would write it
-  over the file). Not when the read or the restore failed ("Couldn't load
-  …"), nor for a page closed or overtaken by then. A file with nothing left
-  out says only what it said before.
+- **Said wherever the load says "Loaded …"**: after "Loaded …", and also
+  after "Loaded …, but couldn't store it in this browser" and "Loaded …, but
+  couldn't record it as the linked file" (the design is on screen; the
+  conflict that follows offers Overwrite, which would write it over the
+  file). A page closed during the restore included: the load still says
+  "Loaded …" (toasts are app-wide), and nothing says what was left out later
+  (the stored design lacks the keys, the link matches the file, a reopen
+  says nothing). Not when the read or the restore failed ("Couldn't load
+  …"), nor for a load overtaken by a reopen (it says nothing). A file with
+  nothing left out says only what it said before.
 - **An open that links the design to the file it read says the same.**
   Opening a file from the linked folder (home screen, `openLinkedFile`, moved
   out of `LinkedFolderSection` into `actions.ts`) and the desktop's open of a
@@ -974,10 +977,20 @@ before this amendment, the others keep what it does.
   `saveVersion` calls `autosave.storeWith(doc => projects.saveVersion(doc,
   …))`: after a save of the autosaver on its way, with the design as it is
   then, and once that store resolves `lastStored()` is that document, unless
-  a save of the autosaver started meanwhile (which landed last is then not
-  known, so its document stays recorded: at worst one write too many). The
-  status is left as it is: an autosave in error stays in error and is tried
-  again. `holds()` answers by identity alone: a version saved with a newer
+  a save of the autosaver succeeded meanwhile: its later document then stays
+  recorded. Which of the two writes landed last is then not known, so
+  storage may hold the version's older document; that side is safe, since
+  the later document is none a file is held to, so the file is owed a write
+  of what storage holds (at worst one write too many). A save of the
+  autosaver that failed meanwhile (storage full, its timer or Retry) stored
+  nothing and changes nothing. The status is left as it is: an autosave in
+  error stays in error and is tried again. **A linked project's close waits
+  for a version store still running** (`Autosaver.storesSettled`, after its
+  flush and before the close write decides), so a version saved as the page
+  closes is recorded before the close looks; only there: `flush`,
+  `closeAutosaver` and `allSaved` never wait for it (a reopen waits for
+  `allSaved`, and a version store held open deadlocked the reopen tests when
+  it was part of autosave's queue). `holds()` answers by identity alone: a version saved with a newer
   design makes the file owed that design (the close writes it); an autosave
   error alone owes nothing. A version with nothing changed records the same
   document, so a quiet load stays quiet; the "before restoring" version is
@@ -1018,6 +1031,11 @@ a version save held open deadlocked the reopen tests.
   - keeping keys this version does not know through a round trip, so the
     next write puts them back (a change to how documents are read and
     written).
+- A file of a newer format with nothing left out whose restored design
+  differs from the file's (a higher annotation counter, normalized groups, a
+  blank name) still gets the load's own write, as any such file does: the
+  file is rewritten in this version's format before the notice saying so is
+  read. Nothing in it is lost.
 - (`ProjectStore.saveVersion` storing outside the autosaver, from the
   amendment "Load from disk takes the file's design": covered above,
   `Autosaver.storeWith`.)

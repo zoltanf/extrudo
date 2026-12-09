@@ -2604,6 +2604,30 @@ describe('Load from disk says what reading the file left out (ADR-0065, amendmen
     expect(t.texts(t.told)).toEqual(["Couldn't load Bracket.extrudo: The file could not be read."]);
   });
 
+  it(`5. a link record overtaken by an open after ${LINKED_CLOSE_WAIT_MS / 1000} s, then failing: says that it couldn't record, nothing of what was left out`, async () => {
+    const t = await changedTo(newer());
+    t.holds.link = true;
+    t.load.run();
+    await vi.waitFor(() => expect(t.linkWaits).toHaveLength(1));
+    void t.close();
+    const opening = t.reopen({
+      afterRead: async () => {
+        t.fails.link = 1;
+        t.holds.link = false;
+        t.releaseLinks();
+        await settle();
+      },
+    });
+    await t.wait(LINKED_CLOSE_WAIT_MS + 100);
+    const page = await opening;
+    await page.checked;
+    await writesDone(t);
+    expect(t.texts(t.told)).toContain(
+      "Loaded Bracket.extrudo, but couldn't record it as the linked file: The project index is locked.",
+    );
+    expect(t.texts(t.told)).not.toContain(NEWER_NOTICE);
+  });
+
   it("5. a store that fails after the restore: the page holds the file's design, so it says that, then what was left out", async () => {
     const t = await changedTo(newer());
     t.fails.save = 1;
@@ -2628,7 +2652,7 @@ describe('Load from disk says what reading the file left out (ADR-0065, amendmen
     ]);
   });
 
-  it('5. a close during the restore: the closed page is told nothing of what was left out', async () => {
+  it('5. a close during the restore: the load still says "Loaded …", and what was left out after it', async () => {
     const t = await changedTo(newer());
     // The restore keeps the design as a version first: held, the page closes.
     t.change('unsaved');
@@ -2640,7 +2664,34 @@ describe('Load from disk says what reading the file left out (ADR-0065, amendmen
     t.releaseVersions();
     await closing;
     await writesDone(t);
-    expect(t.texts(t.told)).not.toContain(NEWER_NOTICE);
+    expect(t.texts(t.told)).toEqual([
+      'Loaded Bracket.extrudo from the linked folder.',
+      NEWER_NOTICE,
+    ]);
+  });
+
+  it(`5. keeps what main does: a load overtaken by an open after ${LINKED_CLOSE_WAIT_MS / 1000} s says nothing, what was left out included`, async () => {
+    const t = await changedTo(newer());
+    t.change('unsaved');
+    t.holds.saveVersion = true;
+    t.load.run();
+    await vi.waitFor(() => expect(t.versionWaits).toHaveLength(1));
+    void t.close();
+    const opening = t.reopen({
+      afterRead: async () => {
+        t.holds.saveVersion = false;
+        t.releaseVersions();
+        await settle();
+      },
+    });
+    await t.wait(LINKED_CLOSE_WAIT_MS + 100);
+    const page = await opening;
+    await page.checked;
+    await writesDone(t);
+    // Only the close write's own finding (the overtaken load linked nothing):
+    // no "Loaded …", nothing of what was left out.
+    expect(t.texts(t.told)).toEqual(['Bracket.extrudo changed on disk.']);
+    expect(page.texts()).toEqual(['Bracket.extrudo changed on disk.']);
   });
 
   it('5. a load abandoned by a close during the read says nothing', async () => {
@@ -2744,6 +2795,58 @@ describe('Save version and autosave errors after a quiet load (ADR-0065, amendme
     await writesDone(t);
     expect(t.file()).toBe(read);
     expect(readArchive(t.file().bytes).dropped).toEqual(['parameters.0.tolerance', 'layers']);
+  });
+
+  it("3a. a failed autosave save that starts during the version's store: the version's design is recorded, and the close writes it", async () => {
+    const t = await changedTo(newer());
+    t.load.run();
+    await vi.waitFor(() =>
+      expect(t.texts(t.told)).toContain('Loaded Bracket.extrudo from the linked folder.'),
+    );
+    await writesDone(t);
+    t.fails.save = 10;
+    t.change('kept');
+    await t.autosave.flush();
+    expect(t.autosave.getState().status).toBe('error');
+    t.holds.saveVersion = true;
+    const saving = saveVersion(
+      { store: t.store, autosave: t.autosave, projects: t.projects },
+      'Kept',
+    );
+    await vi.waitFor(() => expect(t.versionWaits).toHaveLength(1));
+    // Retry while the version is being stored: it starts, and fails.
+    await t.autosave.retry();
+    expect(t.autosave.getState().status).toBe('error');
+    t.holds.saveVersion = false;
+    t.releaseVersions();
+    await saving;
+    expect((await t.close()).kind).toBe('written');
+    expect(t.onDisk()).toEqual(['fromDisk', 'kept']);
+  });
+
+  it('3a. a close while the version is still being stored waits for it, and writes its design', async () => {
+    const t = await changedTo(newer());
+    t.load.run();
+    await vi.waitFor(() =>
+      expect(t.texts(t.told)).toContain('Loaded Bracket.extrudo from the linked folder.'),
+    );
+    await writesDone(t);
+    t.fails.save = 10;
+    t.change('kept');
+    await t.autosave.flush();
+    t.holds.saveVersion = true;
+    const saving = saveVersion(
+      { store: t.store, autosave: t.autosave, projects: t.projects },
+      'Kept',
+    );
+    await vi.waitFor(() => expect(t.versionWaits).toHaveLength(1));
+    const closing = t.close();
+    await settle();
+    t.holds.saveVersion = false;
+    t.releaseVersions();
+    await saving;
+    expect((await closing).kind).toBe('written');
+    expect(t.onDisk()).toEqual(['fromDisk', 'kept']);
   });
 
   it('3c. keeps what main does: Save version with nothing changed: still held, nothing is written, the close included', async () => {

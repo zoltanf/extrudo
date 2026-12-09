@@ -57,7 +57,7 @@ export interface LinkedContext {
    * The browser's own save, flushed before the file is written so the two
    * agree; Load from disk stores the loaded design through it (`store`).
    */
-  autosave: Pick<Autosaver, 'flush' | 'getState' | 'store' | 'lastStored'>;
+  autosave: Pick<Autosaver, 'flush' | 'getState' | 'store' | 'lastStored' | 'storesSettled'>;
   /** The link in the project index, as the app read it while opening. */
   link?: LinkedFile;
   /** Says something to the user. */
@@ -141,8 +141,9 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
   let closed = false;
   /**
    * A document the linked file holds and the link that says so: the design
-   * Load from disk put in and the link it recorded, kept only when that
-   * design is the file's (`sameDesign`), or the document Save As… exported
+   * Load from disk put in and the link it recorded, kept when that design is
+   * the file's (`sameDesign`) or when the read left keys out (the load's own
+   * save would take them from the file), or the document Save As… exported
    * and the link to its new file (`adopt`). While the stored design
    * (autosave's last save) and the link are both still these, the file holds
    * the stored design, and nothing is owed to it (`LinkContext.holds`). A
@@ -309,9 +310,6 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       // exclusive turn, which every write waits for.
       read = { modified, sha256: await sha256HexAsync(bytes) };
       const archive = readArchive(bytes);
-      // 'drops': the next write-back writes this design over the file, as a
-      // save over a stored project does (amendment of 2026-12-09: what
-      // reading the file left out).
       leftOut = archive.dropped.length > 0;
       // The bytes before the document that names them (ADR-0061 §2), so
       // their total is checked first.
@@ -325,12 +323,15 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       // the file nor this project holds it (the load takes the document, not
       // the file's versions, into storage that may have the font already).
       let missing = 0;
-      for (const hash of new Set(attachmentHashes(archive.doc))) {
+      for (const hash of attachmentHashes(archive.doc)) {
         if (!archive.attachments.has(hash) && !(await ctx.projects.readAttachment(id, hash))) {
           missing++;
         }
       }
       notices = [
+        // 'drops': the next write-back writes this design over the file, as a
+        // save over a stored project does (amendment of 2026-12-09: what
+        // reading the file left out).
         loadNotice(archive, 'drops'),
         damagedNotice(archive),
         missingFontsNotice(missing),
@@ -355,12 +356,13 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       return;
     }
     /**
-     * What the read left out, said whenever the page now holds the file's
-     * design: after the load's message, its "couldn't store" or its "couldn't
-     * record", never for a closed or overtaken page.
+     * What the read left out, said wherever the load says "Loaded …" (its
+     * message, its "couldn't store", its "couldn't record"), a page closed
+     * meanwhile included (toasts are app-wide, and nothing says it later);
+     * never for an overtaken load, which says nothing.
      */
     const sayLeftOut = () => {
-      if (closed || overtaken()) return;
+      if (overtaken()) return;
       for (const notice of notices) ctx.notify('info', notice, { lifetime: NOTICE_LIFETIME_MS });
     };
     // Whether the restored design is the file's. Outside the try above: the
@@ -484,6 +486,10 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       const done = (async () => {
         await ready;
         await ctx.autosave.flush();
+        // A version still being stored (Save version, the page closing
+        // meanwhile): its design is `lastStored()` once it has, so the file
+        // is owed it when it differs from the one the file holds.
+        await ctx.autosave.storesSettled();
         const outcome = await sync.flush(unsaved);
         await Promise.allSettled(linking);
         return outcome;

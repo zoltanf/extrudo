@@ -1745,10 +1745,11 @@ whose folder removal throws has already removed its entry.
 (`actions.ts`, shared with the open's notices), `n` = fonts the loaded
 document names that neither the archive nor the project's storage holds
 (never `attachmentNotices` there: it counts the versions' fonts and ignores
-storage). Said whenever the page holds the file's design: after "Loaded …",
-"… couldn't store it …" and "… couldn't record it …"; never after "Couldn't
-load", never for a closed or overtaken page (`sayLeftOut`), never at the open
-check or Overwrite; never `'copy'` there. **`holding` is set when
+storage). Said wherever the load says "Loaded …": after "Loaded …", "…
+couldn't store it …" and "… couldn't record it …", a page closed meanwhile
+included (`sayLeftOut`, guarded by `overtaken()` only); never after
+"Couldn't load", never for an overtaken load, never at the open check or
+Overwrite; never `'copy'` there. **`holding` is set when
 `sameDesign` or `archive.dropped` is not empty**: for a file whose read left
 keys out the load's own save is never owed (it would write the file at once
 without them); with nothing left out `sameDesign` decides as before. The
@@ -1756,8 +1757,11 @@ brief's condition that such a file not count as holding is deliberately not
 met. The first write after an edit leaves the keys out; nothing keeps them.
 **`saveVersion` stores through `Autosaver.storeWith`** (after a save on its
 way; records the document it stored as `lastStored()` unless an autosave
-save started meanwhile; leaves the status; not part of autosave's queue, so
-`flush`, closes and `allSaved` never wait for it); `holds()` is by identity
+save **succeeded** meanwhile (count successes, never starts: a failed save
+stores nothing); leaves the status; not part of autosave's queue, so
+`flush`, `closeAutosaver` and `allSaved` never wait for it); **a linked
+project's close awaits `Autosaver.storesSettled()`** after its flush, before
+`sync.flush`, and nothing else does; `holds()` is by identity
 alone, never by autosave's status (a full storage would make the close write
 the loaded design over the file). **An open that links the design to the
 file it read** (`openLinkedFile`, the home screen's linked folder;

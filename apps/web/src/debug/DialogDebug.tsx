@@ -111,6 +111,7 @@ function memoryAutosaver(): Autosaver {
     lastStored: () => undefined,
     // Nothing is stored here, so no version either.
     storeWith: <T,>(): Promise<T> => Promise.reject(new Error('This page stores nothing.')),
+    storesSettled: async () => {},
     retry: async () => {},
     dispose: () => {},
   });
