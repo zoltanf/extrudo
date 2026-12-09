@@ -442,7 +442,8 @@ amendment:
   write after the stretch (one owed by a save during it, a close's) builds
   its archive from the loaded design, and finds the link on the file as read,
   so it says nothing about a change. (Since the next amendment such a write
-  comes only once autosave has stored another design after the load.) Autosave's save never waits for the
+  comes only once autosave has stored another design after the load, or when
+  the restored design is not the file's.) Autosave's save never waits for the
   sync, and the write-back a finished save starts is not awaited
   (`useLinkedFolder`), so the stretch cannot wait for itself.
 - **A load whose design closed during the read stops**: the design is not
@@ -497,7 +498,7 @@ amendment:
 It would still let two writes reach the file in either order; one queue makes
 the file and the link agree by construction.
 
-## Amendment, 2026-12-09: Load from disk leaves the file as read
+## Amendment, 2026-12-09: Load from disk takes the file's design and leaves the file as read
 
 Every Load from disk was followed by one write of the loaded design to the
 file. Saves during the load's exclusive turn are owed one trailing write: the
@@ -509,22 +510,50 @@ the throttle was up, else when it was, or at the close) and wrote the loaded
 design with this browser's versions. The file's bytes, version list and time
 changed although the user changed nothing, and another computer sharing the
 file through a synced folder said "changed on disk" at its next save or open;
-its Load from disk then wrote the file again, and so on. The tests in
-`apps/web/src/project/linkedRaces.test.ts` (section "Load from disk leaves
-the file as read", and the rewritten tests of section (d)) fail on the code
-before this amendment, except those titled "keeps what main does".
+its Load from disk then wrote the file again, and so on. And the restore kept
+this design's name (`restoreVersion` keeps the ID, name and dates), so that
+write put the local name into the file: a rename never travelled through Load
+from disk. The tests in `apps/web/src/project/linkedRaces.test.ts` (section
+"Load from disk leaves the file as read", and the rewritten tests of section
+(d)) and in `versions.test.ts` fail on the code before this amendment, except
+those titled "keeps what main does".
 
 **Decision.**
 
+- **Load from disk takes the file's name too.** It means "take the file's
+  version", so `restoreDocument` (only Load from disk uses it) dispatches
+  `restoreVersion` with `name: true`: the name comes back in the same undo
+  step as the rest. The version kept first ("Before restoring <file>") is
+  the design as it was, its name included; the check that skips it when the
+  newest version already holds the design compares the name too, here only.
+  A version restored from the versions panel keeps the name, as before.
+  Nothing else hangs on a linked design's name: the file it writes is the
+  link's (`link.file`, fixed when the link was made), Save to Linked Folder
+  derives a file name only for a design not linked yet, an external file is
+  found by its path, and the home screen shows the name from the index.
 - **After a Load from disk the file is what the user chose**, and the link
-  (the file as read: its time and hash) says so. Nothing is owed to the file
-  until autosave stores another design. `LinkedProject` keeps the document
-  the restore put in and the link the load recorded (`loaded`), set only once
-  the link record succeeded. `LinkContext.holds()` is true while the link is
-  still that link and `Autosaver.lastStored()` (the document the autosaver's
-  last successful save stored) is still that document. A document is
-  replaced on every change, so an edit is another document once autosave
-  stores it.
+  (the file as read: its time and hash) says so. `LinkedProject` keeps the
+  document the restore put in and the link the load recorded (`loaded`), set
+  only once the link record succeeded and only when that document is the
+  file's (`sameDesign`): equal to the archive's document in everything a
+  document carries apart from its ID and `meta`, compared with keys sorted
+  and an absent key the same as an undefined one. It is not when the restore
+  changed something: it never lowers the annotation counter, and it
+  normalizes groups. Then the load's own save stays owed, as before this
+  amendment, and the file gets the restored design; the next Load from disk
+  on the other computer finds the two equal, so it converges.
+  `LinkContext.holds()` is true while the link is still that link and
+  `Autosaver.lastStored()` (the document the autosaver's last successful save
+  stored) is still that document. A document is replaced on every change, so
+  a change is another document once autosave stores it.
+- **What may differ between the browser and the file after a quiet load:**
+  the document's ID (each browser's project has its own; the restore keeps
+  it), `meta` (`created`, `modified` and `appVersion`, which storage sets
+  when it saves: the dates and the app that saved last), and the versions in
+  the archive (this browser's, not the document). None of these is the
+  design. Writing them is exactly what made two computers on one file write
+  in turn; with different app versions, comparing `appVersion` would make
+  every load write.
 - **While `holds()`, nothing is owed.** A save arms nothing and drops a
   throttled write still waiting (`quiet`); a write (a throttled one, a
   close's, one owed by a save during the load or by a failed attempt before
@@ -532,9 +561,10 @@ before this amendment, except those titled "keeps what main does".
   last real one. Whatever was owed before the restore (a save of the design
   as it was, a waiting throttled write, a failed write) is not written: that
   design was rejected. This comes before "a close writes if and only if
-  something is owed, or autosave's status was not saved".
-- **The stored design is compared, not the one on screen.** An edit made
-  after the restore and not stored yet changes nothing until autosave stores
+  something is owed, or autosave's status was not saved". Overwrite changes
+  the link first, so its write is not held back.
+- **The stored design is compared, not the one on screen.** A change after
+  the restore that is not stored yet changes nothing until autosave stores
   it; then its write-back goes through the throttle like any save's, and the
   close (which flushes autosave first) writes it. Comparing with the design
   on screen wrote the stored loaded design once more when a save during the
@@ -544,8 +574,8 @@ before this amendment, except those titled "keeps what main does".
   link record) sets nothing: what was owed stays owed as the amendment above
   defines it for that step, and the messages are unchanged.
 - The open check's "Load from disk" runs the same code.
-- An undo of the load is an edit like any other: autosave stores the design
-  as it was, and it is written.
+- An undo of the load is a change like any other: autosave stores the design
+  as it was, its name included, and it is written.
 
 **Rejected.** Clearing what the sync owes (its `dirty`, its waiting write,
 `failed`) when the load ends. An edit made in the stretch after the restore
@@ -555,6 +585,24 @@ it relies on the load's own save reaching the sync before the load ends
 
 **Not covered.**
 
+- The app changes the document by itself after a restore, and each such
+  change is stored and written, so the other computer sees a change again:
+  `followBodyNames` (`shell/bodies.ts`) names live bodies without stored
+  metadata after a recompute, and `openGroupAtMarker` (`AppShell`) opens a
+  folded group the marker rests in. For a file this app wrote, the first
+  fires only when the file was written before the recompute of its last
+  change named the new bodies (a later write then follows anyway) or when
+  this computer's recompute makes bodies the other's did not (another app
+  version), and the second fires only for a file written elsewhere (the
+  writing app opens such a group on every change).
+- `ProjectStore.saveVersion` stores the design through its own `save`, not
+  the autosaver, so after a failed autosave and a successful "Save version"
+  storage can hold a newer design than `lastStored()` says; a close whose
+  flush also fails then skips a write it would have made before.
+- A close during a load whose restored design is not the file's: the load's
+  own save no longer reaches the sync (the app stopped listening), so, as
+  before this amendment, nothing may be written, and the file keeps the
+  design without the restore's change until the next edit.
 - Save As… while a write to the old file is owed (a throttled write waiting,
   or a save during a running write): after the link moves, that write goes to
   the new file, with the design Save As… just wrote there. Same cause (what

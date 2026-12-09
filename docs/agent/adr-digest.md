@@ -1651,20 +1651,33 @@ close write or a load (it can hold the old design with the link on the loaded
 file); a hung step holds up every linked-file action of that design (no
 timeout); `ProjectStore.save` and `writeThumbnail` can put an old link back in
 the index.
-**Amendment (2026-12-09, Load from disk leaves the file as read):** after a
-successful load nothing is owed until autosave stores another design.
-`LinkedProject.loaded` = the restored document and the recorded link, set only
-after the link record succeeded; `LinkContext.holds()` = the link is still that
-one and `Autosaver.lastStored()` (the document its last successful save stored)
-is still that document. While it holds, `saved` arms nothing and `quiet` drops
-a waiting write, and every write (throttled, a close's, one owed by an earlier
-save or a failed attempt) is skipped and is no attempt; this comes before the
-close's "owed or `unsaved`" rule. Compare with the **stored** design, never the
-one on screen (that wrote the stored loaded design again ahead of an unstored
-edit). A load that fails at any step sets nothing. Never clear the sync's owed
-state at the end of the load instead: an edit saved in the stretch after the
-restore would wait for the next edit. Not coordinated: Save As… while a write
-to the old file is owed writes the new file once more.
+**Amendment (2026-12-09, Load from disk takes the file's design and leaves the
+file as read):** Load from disk takes the file's **name** too (`restoreDocument`
+dispatches `restoreVersion` with `name: true`, one undo step; the "Before
+restoring" version check compares the name there only); the versions panel's
+restore keeps the name. After a successful load nothing is owed until autosave
+stores another design. `LinkedProject.loaded` = the restored document and the
+recorded link, set only after the link record succeeded **and only when
+`sameDesign(restored, archive doc)`** (everything but `id` and `meta`, keys
+sorted; the restore never lowers the annotation counter and normalizes groups,
+so they can differ: then the load's own save stays owed, one write, and the
+other computer's next load converges). Never compare `meta` (`appVersion` is
+set on save: different app versions would write on every load).
+`LinkContext.holds()` = the link is still that one and `Autosaver.lastStored()`
+(the document its last successful save stored) is still that document. While it
+holds, `saved` arms nothing and `quiet` drops a waiting write, and every write
+(throttled, a close's, one owed by an earlier save or a failed attempt) is
+skipped and is no attempt; this comes before the close's "owed or `unsaved`"
+rule; Overwrite changes the link first, so its write is not held. Compare with
+the **stored** design, never the one on screen (that wrote the stored loaded
+design again ahead of an unstored edit). A load that fails at any step sets
+nothing. Never clear the sync's owed state at the end of the load instead: an
+edit saved in the stretch after the restore would wait for the next edit. Not
+coordinated: the app's own changes after a restore (`followBodyNames`,
+`openGroupAtMarker`) are written like edits; `ProjectStore.saveVersion` stores
+outside the autosaver, so `lastStored()` can be older than storage after a
+failed autosave; Save As… while a write to the old file is owed writes the new
+file once more.
 **2026-10-29:** in the kernel's booleans (`finishBoolean`: fuse, cut, common, split) a **simplified** one runs **on copies of both inputs** (the face merge, `UnifySameDomain`, changed sub-shapes shared with the live body in place, safe input mode or not) and **checks the merged result, falling back to the plain boolean built again from the inputs** when the merge broke it (faces on one cylinder came out unorientable); **never `SetNonDestructive(true)`** on a boolean (a fillet after such a cut ran forever); the recompute engine's **`#checkSound`** refuses a feature whose fresh body fails `Kernel.isValid` or has no face ("The <feature> made a broken body …", "… an empty body …"), releases its handles and keeps the bodies before it, so **no evaluator ever gets a broken body** (a body read from a file is kept with a warning instead: `keepsBrokenBodies`, set only by the import feature); `Kernel.brokenSolidForTests` / the `test-broken`, `test-empty` and `test-broken-kept` features exist for those tests only. **2026-11-04 (#181):** after the merge, an open arc the merge rebuilt gets its input edge's circle back (same arc and direction, input 0 first) when all its faces are planar (`keepInputCircles`, between `SimplifyResult` and the validity check), so an extrude of several profiles is parametrized like its sketch and a later join merges its cylinders; never leave a merged arc on OCCT's new circle. **2026-11-06:** `finishBoolean` counts the overlaps a boolean **missed** (`missedOverlaps`: solids only, per solid of the tool that **met** the target in the pave filler's interference table; a suspect is a cut wall the result lacks, a fuse tool swallowed or left apart, an empty common; it counts only if a point 1e-2 mm inside the tool (not closer: near-coincident pockets leave micrometre slivers) classifies inside the target, outside for a swallowed one) and, when > 0, **builds the boolean once more with fuzzy value 1e-4** (`TOUCH`; 1e-6 and 1e-5 came out wrong or invalid); the retry is kept only if valid and missing fewer, and its history names the result. Operands with no contact, and tools that only touch, never retry; never detect it by volume (as slow as the boolean), by `IsDeleted` (false for untouched tool faces), by OCCT's alerts (none in the f3d case) or on the whole result (an extrude's compound tool hides a missed prism behind one that cut). **2026-11-10:** a **fuse** whose tool solid comes out as a solid of its own (`strandedTools`: a result solid made only of that tool solid's faces, the solid **met nothing** in the interference table — one that met along an edge or line stays apart at any fuzzy value — boxes within, exact distance ≤ `kTouch`) gets the same single retry; kept if valid and missing no more with fewer solids. **`kTouch` (facade, 1e-4) and `TOUCH` (`features/operation.ts`) must stay equal** (`join-gap.test.ts` joins at 0.9 × `TOUCH`); both retries use `kTouch`. Cut and common need nothing in that band (the tool is apart).
 
 ADR-0066 (P4-06, slice 1) added **drawings into a sketch**: `@extrudo/io`
