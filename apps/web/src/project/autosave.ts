@@ -9,7 +9,7 @@
  * recompute, a pointer button down), is skipped when what it would show is
  * unchanged, and `flush()` takes a pending one at once.
  */
-import type { DocumentStore } from '@extrudo/core';
+import type { DocumentStore, ExtrudoDocument } from '@extrudo/core';
 import type { ProjectId, ProjectStore } from '@extrudo/storage';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { whenIdle } from '../idle';
@@ -37,6 +37,12 @@ export interface Autosaver extends StoreApi<AutosaveState> {
    * computed it (Load from disk, ADR-0065 amendment of 2026-12-09).
    */
   store(): Promise<void>;
+  /**
+   * The document this autosaver's last successful save stored, or undefined
+   * before its first: a linked file that holds it is owed nothing (Load from
+   * disk, ADR-0065 amendment of 2026-12-09).
+   */
+  lastStored(): ExtrudoDocument | undefined;
   retry(): Promise<void>;
   dispose(): void;
 }
@@ -75,6 +81,7 @@ export function createAutosaver(options: AutosaveOptions): Autosaver {
   let running: Promise<void> | undefined;
   let dirty = false;
   let disposed = false;
+  let stored: ExtrudoDocument | undefined;
 
   const schedule = () => {
     clearTimeout(timer);
@@ -90,7 +97,9 @@ export function createAutosaver(options: AutosaveOptions): Autosaver {
       dirty = false;
       state.setState({ status: 'saving' });
       try {
-        const summary = await projects.save(store.getState().doc);
+        const doc = store.getState().doc;
+        const summary = await projects.save(doc);
+        stored = doc;
         // A closed design takes no thumbnail. Its viewport is unmounted and
         // has cleared its snapshot by then; this is a safety net.
         if (!disposed) thumbnails.request(summary.id);
@@ -136,6 +145,7 @@ export function createAutosaver(options: AutosaveOptions): Autosaver {
       const { status, error } = state.getState();
       if (status === 'error') throw new Error(error ?? 'The design could not be saved.');
     },
+    lastStored: () => stored,
     retry: () => save(),
     dispose() {
       disposed = true;

@@ -32,6 +32,7 @@ import {
   nameTaken,
 } from './linkedSync';
 import { endBeforeRestore } from './restoreGuard';
+import { sameDesign } from './versions';
 
 export interface LinkedContext {
   /** The folder this browser has linked (ADR-0065 §3). */
@@ -48,7 +49,7 @@ export interface LinkedContext {
    * The browser's own save, flushed before the file is written so the two
    * agree; Load from disk stores the loaded design through it (`store`).
    */
-  autosave: Pick<Autosaver, 'flush' | 'getState' | 'store'>;
+  autosave: Pick<Autosaver, 'flush' | 'getState' | 'store' | 'lastStored'>;
   /** The link in the project index, as the app read it while opening. */
   link?: LinkedFile;
   /** Says something to the user. */
@@ -120,6 +121,16 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
   /** The project closed: a conflict toast's buttons no longer act on it. */
   let closed = false;
   /**
+   * The design Load from disk put in and the link it recorded, kept only
+   * when that design is the file's (`sameDesign`): while the stored design
+   * (autosave's last save) and the link are both still these, the file holds
+   * the stored design, and nothing is owed to it (`LinkContext.holds`). A
+   * document is replaced, never changed in place, so a change after the load
+   * (an edit, or one the app makes itself) is another document once autosave
+   * stores it.
+   */
+  let loaded: { doc: ExtrudoDocument; link: LinkedFile } | undefined;
+  /**
    * The link is in the project index, not the document (ADR-0065 §3), so it is
    * read when the project opens. A write waits for it: the first autosave must
    * not be the one that finds no link and does nothing.
@@ -177,6 +188,8 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
     // Every outcome, including the one a trailing write gives ten seconds
     // later: a conflict the user never hears about is data they can lose.
     report: say,
+    holds: () =>
+      loaded !== undefined && loaded.link === link && loaded.doc === ctx.autosave.lastStored(),
     now: ctx.now,
     timer: ctx.timer,
   } satisfies LinkContext);
@@ -216,6 +229,10 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
    * Puts the file's document into the design, one undo step (ADR-0065 §3).
    * Exclusive: a write-back that comes meanwhile (the restore's own save among
    * them) waits until the link is on the loaded file (amendment of 2026-12-09).
+   * Once loaded, and the restored design being the file's, nothing is owed
+   * to the file until the stored design changes again, by an edit or by the
+   * app itself (body names after a recompute, a folded group opened at the
+   * marker): until then nothing is written.
    */
   const loadFromDisk = (): Promise<void> => sync.exclusive(loadNow);
   const loadNow = async (): Promise<void> => {
@@ -223,6 +240,10 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
     if (!current || !applies()) return;
     conflict = undefined;
     let read: { modified: number; sha256: string };
+    /** The design as the restore put it in, before any later change. */
+    let doc: ExtrudoDocument;
+    /** The file's design, as read. */
+    let file: ExtrudoDocument;
     try {
       const { bytes, modified } = await readFile(current.file);
       // No write-back runs until the link is on the loaded file: this is an
@@ -245,16 +266,26 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       // A whole document in one undo step: end whatever holds a transaction.
       endBeforeRestore();
       await ctx.restore({ ...archive.doc, id }, current.file);
+      doc = ctx.store.getState().doc;
+      file = archive.doc;
     } catch (error) {
       ctx.notify('error', `Couldn't load ${current.file}: ${describeError(error)}`);
       return;
     }
+    // Whether the restored design is the file's. Outside the try above: the
+    // design is restored by now. Both are documents read from JSON, so the
+    // comparison has nothing to throw on; if it ever did, they count as
+    // different, and one write stays owed.
+    let same = false;
+    try {
+      same = sameDesign(doc, file);
+    } catch {}
     try {
       // The stored design is the loaded one before the link moves to the
       // file: the restore may have stored the design as it was (keeping it as
       // a version flushes autosave), autosave would store the loaded one only
-      // after its delay, and a write-back owed by a save during this turn, or
-      // a close's, builds its archive from the stored design. Through
+      // after its delay, and a write-back owed by an edit after the restore
+      // builds its archive from the stored design. Through
       // autosave's own path, so no save of it lands after this one, and with
       // no forced thumbnail: the model hasn't computed the loaded design yet.
       await ctx.autosave.store();
@@ -268,8 +299,8 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       return;
     }
     try {
-      // The file as read is now ours, so the next save writes it rather than
-      // finding the same change again. The index first, so here the link in
+      // The file as read is now ours, so the next edit's write-back writes it
+      // rather than finding the same change again. The index first, so here the link in
       // memory never runs ahead of it.
       const next: LinkedFile = {
         file: current.file,
@@ -278,6 +309,13 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       };
       await ctx.projects.link(id, next);
       link = next;
+      // The file is what the user chose: when the restored design is the
+      // file's, nothing is owed to it until autosave stores another design
+      // (the saves of the design as it was and the load's own store are owed
+      // nothing). When it is not (the restore never lowers the annotation
+      // counter, normalizes groups and takes no blank name), the load's own
+      // save stays owed, so the file gets the design.
+      if (same) loaded = { doc, link: next };
     } catch (error) {
       // Loaded and stored, but still linked as before: the next write finds
       // the change again.

@@ -30,6 +30,12 @@
  * tried again by itself; the next save or the close tries it). A close writes
  * once more only if something is owed, after whatever runs. Every write looks
  * at the file first, against the link as it is when the write starts.
+ *
+ * Nothing is owed while the file holds the stored design (`holds`: Load
+ * from disk read it, and no other design has been stored since): what
+ * was owed before is not written, a save arms nothing and a write writes
+ * nothing, so the file stays as it was read until the stored design changes,
+ * by an edit or by the app itself (amendment of 2026-12-09, Load from disk).
  */
 import { FILE_EXTENSION } from '@extrudo/core';
 import { type LinkedFile, sha256HexAsync } from '@extrudo/storage';
@@ -90,6 +96,13 @@ export interface LinkContext {
    * be able to say that the file changed on disk.
    */
   report?(outcome: LinkOutcome): void;
+  /**
+   * Whether the file already holds the stored design: Load from disk read
+   * it, and no other design has been stored since. Then nothing is
+   * owed: what was owed before is not written, a save arms no write and a
+   * write writes nothing. Without it, never.
+   */
+  holds?(): boolean;
   /** Clock, for tests. */
   now?(): number;
   /** Timer, for tests. */
@@ -103,7 +116,8 @@ export interface LinkSync {
    * refused for a change on disk, or failed): an earlier call schedules the
    * write for when the throttle is up, with whatever state the project has
    * then. A call while a write or `exclusive` work runs owes one write after
-   * it, however many calls come, through the same throttle.
+   * it, however many calls come, through the same throttle. While
+   * `ctx.holds()`, it arms nothing and drops a throttled write still waiting.
    */
   saved(): Promise<LinkOutcome>;
   /**
@@ -115,10 +129,15 @@ export interface LinkSync {
    * or `unsaved`: the caller stored something no save reported (autosave's
    * last save, which comes after the app stopped listening). A throttled
    * write still waiting is cancelled when this is called; after it, saves do
-   * nothing and no timer is armed.
+   * nothing and no timer is armed. While `ctx.holds()` when its turn comes,
+   * it writes nothing, owed or `unsaved`, and resolves skipped.
    */
   flush(unsaved?: boolean): Promise<LinkOutcome>;
-  /** One write now, owed or not, after whatever runs (Overwrite). */
+  /**
+   * One write now, owed or not, after whatever runs (Overwrite), unless
+   * `ctx.holds()` when its turn comes: then nothing is written (skipped).
+   * Overwrite changes the link first, so `holds` is false for its write.
+   */
   writeNow(): Promise<LinkOutcome>;
   /**
    * The link moved to a file written elsewhere (Save As…): a write attempt
@@ -200,6 +219,18 @@ export function createLinkSync(ctx: LinkContext): LinkSync {
     }
   };
 
+  /**
+   * Whether the file already holds the stored design (`ctx.holds`).
+   * Then nothing is owed: a save arms nothing, a write (a throttled one, a
+   * close's, one owed by an earlier save or a failed attempt) writes nothing,
+   * and a throttled write still waiting is dropped.
+   */
+  const quiet = (): boolean => {
+    if (!ctx.holds?.()) return false;
+    cancelWaiting();
+    return true;
+  };
+
   const turn = <T>(fn: () => Promise<T>): Promise<T> => {
     busy++;
     const result = tail.then(fn);
@@ -276,7 +307,7 @@ export function createLinkSync(ctx: LinkContext): LinkSync {
       cancelWaiting();
       // The link as it is now, when this write starts (a trailing one included).
       const link = ctx.link();
-      if (!link) return { kind: 'skipped' };
+      if (!link || quiet()) return { kind: 'skipped' };
       return (await blocked(link)) ?? writeFile(link.file);
     });
 
@@ -300,7 +331,7 @@ export function createLinkSync(ctx: LinkContext): LinkSync {
       dirty = true;
       return { kind: 'skipped' };
     }
-    if (!ctx.link()) return { kind: 'skipped' };
+    if (!ctx.link() || quiet()) return { kind: 'skipped' };
     const wait = LINK_THROTTLE_MS - (now() - lastAttempt);
     if (wait > 0) {
       cancelWaiting();

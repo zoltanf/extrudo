@@ -1,0 +1,1 @@
+- 2026-12-09 · **Versions**: restoring a version, or Load from disk, now keeps a "Before restoring" version when only drawing sheets, annotations, components, joints, configurations, groups, render settings or attached files had changed since the newest version; before, that work was kept only in the undo history.

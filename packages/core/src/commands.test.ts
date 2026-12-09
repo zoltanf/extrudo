@@ -731,4 +731,26 @@ describe('restoreVersion', () => {
     expect(DocumentSchema.safeParse(result.doc).success).toBe(true);
     expect(history.undo(result.doc)).toEqual(now);
   });
+  it('with `name`, brings the name back too, in the same undo step (Load from disk)', () => {
+    const old = sampleDocument();
+    const now = apply(old, renameDocument({ name: 'Renamed' }));
+    const version = { ...old, id: now.id, name: 'Old name' };
+    const history = new UndoHistory();
+    const result = applyCommand(now, restoreVersion({ doc: version, name: true }));
+    history.record({ label: 'Restore version', ...result });
+    expect(result.doc.name).toBe('Old name');
+    expect(result.doc.id).toBe(now.id);
+    expect(result.doc.meta).toEqual(now.meta);
+    expect(history.undo(result.doc)).toEqual(now);
+  });
+  it('with `name`, takes the name as a rename stores it: trimmed, and not at all when nothing is left', () => {
+    const now = sampleDocument();
+    const padded = applyCommand(
+      now,
+      restoreVersion({ doc: { ...now, name: '  Theirs ' }, name: true }),
+    );
+    expect(padded.doc.name).toBe('Theirs');
+    const blank = applyCommand(now, restoreVersion({ doc: { ...now, name: '   ' }, name: true }));
+    expect(blank.doc.name).toBe(now.name);
+  });
 });
