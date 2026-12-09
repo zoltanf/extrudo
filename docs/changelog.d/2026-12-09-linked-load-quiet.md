@@ -1,0 +1,1 @@
+- 2026-12-09 · **Linked files: Load from disk**: taking a linked file's version with Load from disk no longer writes the file straight back, so two computers sharing one file through a synced folder stop telling each other it "changed on disk"; the file is written again after your next edit.

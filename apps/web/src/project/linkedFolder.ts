@@ -122,7 +122,7 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
   /**
    * The design Load from disk put in and the link it recorded: while the
    * stored design (autosave's last save) and the link are both still these,
-   * the file holds what a write would write, and nothing is owed to it
+   * the file holds the stored design, and nothing is owed to it
    * (`LinkContext.holds`). A document is replaced, never changed in place, so
    * an edit after the load is another one once autosave stores it.
    */

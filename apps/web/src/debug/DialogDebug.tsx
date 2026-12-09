@@ -108,6 +108,7 @@ function memoryAutosaver(): Autosaver {
   return Object.assign(state, {
     flush: async () => {},
     store: async () => {},
+    lastStored: () => undefined,
     retry: async () => {},
     dispose: () => {},
   });

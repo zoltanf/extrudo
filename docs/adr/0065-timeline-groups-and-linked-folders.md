@@ -441,7 +441,8 @@ amendment:
   again. Every
   write after the stretch (one owed by a save during it, a close's) builds
   its archive from the loaded design, and finds the link on the file as read,
-  so it says nothing about a change. Autosave's save never waits for the
+  so it says nothing about a change. (Since the next amendment such a write
+  comes only once autosave has stored another design after the load.) Autosave's save never waits for the
   sync, and the write-back a finished save starts is not awaited
   (`useLinkedFolder`), so the stretch cannot wait for itself.
 - **A load whose design closed during the read stops**: the design is not
@@ -486,11 +487,8 @@ amendment:
   overlaps a link change can put the old link back in the index; the link in memory stays right, but a close
   before the next write leaves the old link in the index, and the next open
   says "changed on disk" for a file nobody else touched (as before).
-- Every Load from disk is followed by one write of the loaded design to the
-  file, through the save the load itself causes, and the archive holds this
-  browser's versions. So the file's bytes and version list change, and
-  another computer sharing the file says "changed on disk" at its next save
-  (as before; a follow-up).
+- (Every Load from disk was followed by one write of the loaded design to
+  the file: covered by the next amendment.)
 - A close right after a change, before the model has computed it, still
   forces the thumbnail (`closeAutosaver` flushes autosave), so it can show
   the design as it was drawn last (as before).
@@ -499,3 +497,65 @@ amendment:
 It would still let two writes reach the file in either order; one queue makes
 the file and the link agree by construction.
 
+## Amendment, 2026-12-09: Load from disk leaves the file as read
+
+Every Load from disk was followed by one write of the loaded design to the
+file. Saves during the load's exclusive turn are owed one trailing write: the
+load's own store of the loaded design (`Autosaver.store`) always, the
+restore's save of the design as it was when it had unsaved changes at the
+click (keeping it as a version flushes autosave), and a save autosave made on
+its own during the read. That write went through the throttle (at once when
+the throttle was up, else when it was, or at the close) and wrote the loaded
+design with this browser's versions. The file's bytes, version list and time
+changed although the user changed nothing, and another computer sharing the
+file through a synced folder said "changed on disk" at its next save or open;
+its Load from disk then wrote the file again, and so on. The tests in
+`apps/web/src/project/linkedRaces.test.ts` (section "Load from disk leaves
+the file as read", and the rewritten tests of section (d)) fail on the code
+before this amendment, except those titled "keeps what main does".
+
+**Decision.**
+
+- **After a Load from disk the file is what the user chose**, and the link
+  (the file as read: its time and hash) says so. Nothing is owed to the file
+  until autosave stores another design. `LinkedProject` keeps the document
+  the restore put in and the link the load recorded (`loaded`), set only once
+  the link record succeeded. `LinkContext.holds()` is true while the link is
+  still that link and `Autosaver.lastStored()` (the document the autosaver's
+  last successful save stored) is still that document. A document is
+  replaced on every change, so an edit is another document once autosave
+  stores it.
+- **While `holds()`, nothing is owed.** A save arms nothing and drops a
+  throttled write still waiting (`quiet`); a write (a throttled one, a
+  close's, one owed by a save during the load or by a failed attempt before
+  it) writes nothing and is no attempt, so the throttle still counts from the
+  last real one. Whatever was owed before the restore (a save of the design
+  as it was, a waiting throttled write, a failed write) is not written: that
+  design was rejected. This comes before "a close writes if and only if
+  something is owed, or autosave's status was not saved".
+- **The stored design is compared, not the one on screen.** An edit made
+  after the restore and not stored yet changes nothing until autosave stores
+  it; then its write-back goes through the throttle like any save's, and the
+  close (which flushes autosave first) writes it. Comparing with the design
+  on screen wrote the stored loaded design once more when a save during the
+  load was owed and the edit was not stored yet: a write with no edit in it,
+  which also put the edit's own write back by the throttle.
+- **A load that fails** at any step (the read, the restore, the store, the
+  link record) sets nothing: what was owed stays owed as the amendment above
+  defines it for that step, and the messages are unchanged.
+- The open check's "Load from disk" runs the same code.
+- An undo of the load is an edit like any other: autosave stores the design
+  as it was, and it is written.
+
+**Rejected.** Clearing what the sync owes (its `dirty`, its waiting write,
+`failed`) when the load ends. An edit made in the stretch after the restore
+and saved before the load ends would not be written until the next edit; and
+it relies on the load's own save reaching the sync before the load ends
+(through `afterSave`, which the app does not await).
+
+**Not covered.**
+
+- Save As… while a write to the old file is owed (a throttled write waiting,
+  or a save during a running write): after the link moves, that write goes to
+  the new file, with the design Save As… just wrote there. Same cause (what
+  is owed survives a link change), a separate follow-up.
