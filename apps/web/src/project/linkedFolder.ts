@@ -23,7 +23,7 @@ import type { ToastOptions } from '../design-system';
 import type { ExternalFiles, FolderLink, LinkedFolders } from '../platform';
 import { describeError } from './actions';
 import type { Autosaver } from './autosave';
-import { closingLinked, linkedEnded, linkedSettled } from './linkedClosing';
+import { closingLinked, linkedEnded } from './linkedClosing';
 import {
   createLinkSync,
   type LinkContext,
@@ -65,6 +65,11 @@ export interface LinkedContext {
 export interface LinkedProject {
   /** The file this project is linked to, or undefined. */
   link(): LinkedFile | undefined;
+  /**
+   * The link once it has been read from the index, after the linked work of
+   * this design's closed pages has ended (`undefined`: not linked).
+   */
+  known(): Promise<LinkedFile | undefined>;
   /**
    * Called once the project is open: a file that changed on disk since the
    * project last wrote or read it (another computer, through a synced folder)
@@ -145,14 +150,19 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
    */
   const linking = new Set<Promise<unknown>>();
   /**
+   * Linked work of this design's closed pages registered by now, overtaken at
+   * the open or not (amendment of 2026-12-09: opened again). The link is read
+   * only once it has ended, and no turn of the sync starts before.
+   */
+  const prior = linkedEnded(id);
+  /**
    * The link is in the project index, not the document (ADR-0065 §3), so it is
    * read when the project opens. A write waits for it: the first autosave must
-   * not be the one that finds no link and does nothing. Read only once the
-   * linked work of this design's closed pages has ended (amendment of
-   * 2026-12-09: opened again), so it is the link that work recorded; the
-   * page waits for the same before it reads the design (`settledForOpen`).
+   * not be the one that finds no link and does nothing. Read once `prior` has
+   * ended, with no bound, so it is the link that work recorded, even when the
+   * page opened before (past `LINKED_CLOSE_WAIT_MS`).
    */
-  const ready: Promise<void> = linkedSettled(id, () => !closed)
+  const ready: Promise<void> = (prior ?? Promise.resolve())
     .then(() => ctx.projects.get(id))
     .then((summary) => {
       link ??= summary?.linked;
@@ -210,10 +220,9 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
     report: say,
     holds: () =>
       loaded !== undefined && loaded.link === link && loaded.doc === ctx.autosave.lastStored(),
-    // Linked work of this design's closed pages, overtaken at the open or not:
-    // no write, check, link change or load here starts before it has ended
-    // (amendment of 2026-12-09: opened again).
-    after: linkedEnded(id),
+    // No write, check, link change or load here starts before `prior` has
+    // ended (amendment of 2026-12-09: opened again).
+    after: prior,
     now: ctx.now,
     timer: ctx.timer,
   } satisfies LinkContext);
@@ -294,8 +303,8 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       file = archive.doc;
       // Closed meanwhile, and the design opened again without waiting for
       // this load (it ran past `LINKED_CLOSE_WAIT_MS`): that page read the
-      // design and the link as they were, so neither changes now. Only the
-      // closed page's own design was restored.
+      // design as it was, and reads the link once this load has ended, so
+      // neither changes now. Only the closed page's own design was restored.
       if (overtaken()) return;
     } catch (error) {
       ctx.notify('error', `Couldn't load ${current.file}: ${describeError(error)}`);
@@ -327,8 +336,9 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       );
       return;
     }
-    // Overtaken during the store (see above): the page opened meanwhile has
-    // the link as it was, and keeps it, so it still finds the change.
+    // Overtaken during the store (see above): the page opened meanwhile
+    // reads the link as it was once this load has ended, so it still finds
+    // the change.
     if (overtaken()) return;
     try {
       // The file as read is now ours, so the next edit's write-back writes it
@@ -392,6 +402,7 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
 
   return {
     link: () => link,
+    known: () => ready.then(() => link),
     async opened() {
       await ready;
       const outcome = await sync.check();
@@ -405,12 +416,13 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
     },
     close(): Promise<LinkOutcome> {
       closed = true;
+      // The app stops listening to autosave before it closes the project
+      // (`useLinkedFolder`), so a design autosave stores now reports no save:
+      // it is owed all the same. Read now: `ready` can wait for a closed
+      // page's work long after autosave has stored it.
+      const unsaved = ctx.autosave.getState().status !== 'saved';
       const done = (async () => {
         await ready;
-        // The app stops listening to autosave before it closes the project
-        // (`useLinkedFolder`), so a design autosave stores now reports no save:
-        // it is owed all the same.
-        const unsaved = ctx.autosave.getState().status !== 'saved';
         await ctx.autosave.flush();
         const outcome = await sync.flush(unsaved);
         await Promise.allSettled(linking);
@@ -452,6 +464,9 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
   async function linkNow(): Promise<LinkOutcome> {
     const file = linkedName(ctx.store.getState().doc.name);
     await ready;
+    // Linked meanwhile: a closed page's Save to Linked Folder recorded its
+    // link while this one waited. Nothing to do, and nothing to say.
+    if (link) return { kind: 'skipped' };
     await ctx.autosave.flush();
     try {
       const folder = await writable(ctx.folders);

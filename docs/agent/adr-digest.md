@@ -1696,27 +1696,30 @@ around it; reads take none; one lock per design. **A design opens only once
 its closed pages' linked work has ended**: `LinkedProject.close` registers its
 promise (`closingLinked`, `linkedClosing.ts`; it also awaits `linkNow` runs
 still on their way, `linking`) unless the link is known absent, `sync.idle()`
-and no `linkNow` runs; `ProjectPage` awaits `settledForOpen(id)` (`allSaved`, then
-`linkedSettled(id)`) before reading the design or the index, and the linked
-project's `ready` awaits `linkedSettled(id)` before reading the link. Never
-read either at open before that. **At most `LINKED_CLOSE_WAIT_MS` (10 s)**:
-then, only if the caller still goes on (`goesOn`: `ProjectPage`'s
-`!cancelled`, `ready`'s `!closed`), the waiting entries are `overtaken` (no
-open waits for them again) and a load still running returns after its restore
-and after its store (`overtaken()`), so a page holds the design and the link
-of one moment, never an older design with a loaded file's link. **The new
-page's sync starts no turn before every entry registered when it was made has
-ended, with no bound** (`LinkContext.after` = `linkedEnded(id)`, the queue's
-first `tail`): a close write that lands late records its link, and the new
-page's first write then finds "changed on disk" instead of being overwritten.
-Never let a page's write, check or link change start while an overtaken entry
-runs. Another design, the home screen and an unlinked design never wait. Not
-coordinated: two tabs (entry updates are ordered across tabs, the links'
-meaning is not); a hung linked step now holds up the linked-file work of every
-later page of that design; a hung storage call under the entry lock holds up
-every later update of that entry, in every tab; a load overtaken during its
-store can store the loaded design after the new page read the old one; a
-delete whose folder removal throws has already removed its entry.
+and no `linkNow` runs, and **registers it already `overtaken` when overtaken
+work of the design still runs** (it cannot end sooner); `ProjectPage` awaits
+`settledForOpen(id, () => !cancelled)` (`allSaved`, then `linkedSettled`)
+before reading the design or the index. **At most `LINKED_CLOSE_WAIT_MS`
+(10 s)**: then, only if the page is still there, the waiting entries are
+`overtaken` (no open waits for them again) and a load still running returns
+after its restore and after its store (`overtaken()`). **The linked project
+takes one snapshot, `prior = linkedEnded(id)`, when it is made: `ready` (the
+link read) and the sync's first turn (`LinkContext.after`, the queue's first
+`tail`) wait for it with no bound**, so a late close write or Save to Linked
+Folder records its link and the new page reads that link (no false "changed
+on disk", no page that thinks it isn't linked), and no write of the new page
+lands before a late one. Never read the link or start a write, check or link
+change while a snapshot entry runs; read autosave's status for `close`'s
+`unsaved` synchronously at `close()`, never after `ready`; offer "Save to
+Linked Folder" from `LinkedProject.known()`, and `linkNow` returns `skipped`
+when linked by then. Another design, the home screen and an unlinked design
+never wait. Not coordinated: two tabs (entry updates are ordered across tabs,
+the links' meaning is not); a hung linked step holds up the link read and
+linked-file work of every later page of that design (each such page keeps its
+entry until it ends); a hung storage call under the entry lock holds up every
+later update of that entry, in every tab; a load overtaken during its store
+can store the loaded design after the new page read the old one; a delete
+whose folder removal throws has already removed its entry.
 **2026-10-29:** in the kernel's booleans (`finishBoolean`: fuse, cut, common, split) a **simplified** one runs **on copies of both inputs** (the face merge, `UnifySameDomain`, changed sub-shapes shared with the live body in place, safe input mode or not) and **checks the merged result, falling back to the plain boolean built again from the inputs** when the merge broke it (faces on one cylinder came out unorientable); **never `SetNonDestructive(true)`** on a boolean (a fillet after such a cut ran forever); the recompute engine's **`#checkSound`** refuses a feature whose fresh body fails `Kernel.isValid` or has no face ("The <feature> made a broken body …", "… an empty body …"), releases its handles and keeps the bodies before it, so **no evaluator ever gets a broken body** (a body read from a file is kept with a warning instead: `keepsBrokenBodies`, set only by the import feature); `Kernel.brokenSolidForTests` / the `test-broken`, `test-empty` and `test-broken-kept` features exist for those tests only. **2026-11-04 (#181):** after the merge, an open arc the merge rebuilt gets its input edge's circle back (same arc and direction, input 0 first) when all its faces are planar (`keepInputCircles`, between `SimplifyResult` and the validity check), so an extrude of several profiles is parametrized like its sketch and a later join merges its cylinders; never leave a merged arc on OCCT's new circle. **2026-11-06:** `finishBoolean` counts the overlaps a boolean **missed** (`missedOverlaps`: solids only, per solid of the tool that **met** the target in the pave filler's interference table; a suspect is a cut wall the result lacks, a fuse tool swallowed or left apart, an empty common; it counts only if a point 1e-2 mm inside the tool (not closer: near-coincident pockets leave micrometre slivers) classifies inside the target, outside for a swallowed one) and, when > 0, **builds the boolean once more with fuzzy value 1e-4** (`TOUCH`; 1e-6 and 1e-5 came out wrong or invalid); the retry is kept only if valid and missing fewer, and its history names the result. Operands with no contact, and tools that only touch, never retry; never detect it by volume (as slow as the boolean), by `IsDeleted` (false for untouched tool faces), by OCCT's alerts (none in the f3d case) or on the whole result (an extrude's compound tool hides a missed prism behind one that cut). **2026-11-10:** a **fuse** whose tool solid comes out as a solid of its own (`strandedTools`: a result solid made only of that tool solid's faces, the solid **met nothing** in the interference table — one that met along an edge or line stays apart at any fuzzy value — boxes within, exact distance ≤ `kTouch`) gets the same single retry; kept if valid and missing no more with fewer solids. **`kTouch` (facade, 1e-4) and `TOUCH` (`features/operation.ts`) must stay equal** (`join-gap.test.ts` joins at 0.9 × `TOUCH`); both retries use `kTouch`. Cut and common need nothing in that band (the tool is apart).
 
 ADR-0066 (P4-06, slice 1) added **drawings into a sketch**: `@extrudo/io`

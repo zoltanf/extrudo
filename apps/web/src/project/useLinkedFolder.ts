@@ -37,7 +37,7 @@ export interface LinkedFolderHandle {
 }
 
 export function useLinkedFolder(props: LinkedFolderProps): LinkedFolderHandle {
-  const { id, store, autosave, platform, notify } = props;
+  const { store, autosave, platform, notify } = props;
   const folders = platform.folders;
   /** A folder is linked, and this project is not linked to a file in it. */
   const [canLink, setCanLink] = useState(false);
@@ -62,20 +62,24 @@ export function useLinkedFolder(props: LinkedFolderProps): LinkedFolderHandle {
 
   // The link is in the project index, not the document (ADR-0065 §3), so it is
   // read once the project is open; the design itself says nothing about it.
+  // The linked project's own read: it waits for the linked work of this
+  // design's closed pages, so a Save to Linked Folder of a closed page that
+  // is still writing is not offered again here (amendment of 2026-12-09:
+  // opened again).
   useEffect(() => {
-    if (!folders) return;
+    if (!folders || !project) return;
     let cancelled = false;
     (async () => {
-      const [folder, summary] = await Promise.all([folders.current(), platform.projects.get(id)]);
+      const [folder, linked] = await Promise.all([folders.current(), project.known()]);
       if (cancelled) return;
-      setCanLink(!!folder && !summary?.linked);
+      setCanLink(!!folder && !linked);
     })().catch(() => {
       if (!cancelled) setCanLink(false);
     });
     return () => {
       cancelled = true;
     };
-  }, [folders, platform, id]);
+  }, [folders, project]);
 
   // A last write when the project closes (ADR-0065 §3): the design may have
   // moved since the last autosave, or the trailing write may still be waiting.

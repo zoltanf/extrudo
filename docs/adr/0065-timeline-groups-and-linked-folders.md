@@ -695,9 +695,10 @@ does".
   `linkedClosing.ts`): the close write after whatever runs (a write, a load,
   Overwrite, Save to Linked Folder, Save As…'s link). `ProjectPage` awaits
   `settledForOpen(id)` (`allSaved`, then `linkedSettled(id)`) before it reads
-  the design or the index. The linked project's own read of the link, which the
-  open check and every write wait for (`ready`), waits for `linkedSettled(id)`
-  too. The close's promise also waits for a "Save to Linked Folder" still on
+  the design or the index. The linked project reads the link (`ready`, which
+  the open check, every write, Save to Linked Folder and Save As…'s link wait
+  for) only once all of that work registered when it was made has ended, with
+  no bound (see below). The close's promise also waits for a "Save to Linked Folder" still on
   its way to its turn. A design known not to be linked, with nothing of its
   sync running and no Save to Linked Folder on its way, registers nothing.
   Another design, the home screen (`allSaved` only) and a design that is not
@@ -711,25 +712,39 @@ does".
   design opens, and the work still running is **overtaken**: no open waits for
   it again, and a Load from disk still running stores nothing and records no
   link after its restore or its store (its closed page's own design was
-  restored, nothing else). So the page that opened holds the design and the
-  link as they were when it read them, never an older design with the link on
-  a loaded file: a load stores the design before it records the link, and a
-  load overtaken after its store records nothing. Only a page that goes on to
-  read overtakes: `settledForOpen` takes the page's "still there"
-  (`ProjectPage`'s `cancelled`, the linked project's `closed`), and a wait
+  restored, nothing else). So the page that opened never holds an older
+  design with the link on a loaded file: it reads the design at the open, a
+  load stores the design before it records the link, a load overtaken after
+  its store records nothing, and the page reads the link only once the load
+  has ended. Only a page that goes on to read overtakes: `settledForOpen`
+  takes the page's "still there" (`ProjectPage`'s `!cancelled`), and a wait
   given up before the cap leaves the work as if nobody had waited.
-- **The new page's linked-file work waits for the overtaken work, with no
-  bound.** Its sync starts no turn (a write, throttled or the close's, the open
-  check, Save to Linked Folder, Save As…'s link, Load from disk, Overwrite)
-  before every piece of linked work of the design's closed pages registered
-  when it was made has ended (`linkedEnded`, `LinkContext.after`). A close
-  write that lands after the open records its link as usual; the new page
-  still has the old link, so its first write then checks the file, says
-  "changed on disk" and writes nothing (Load from disk or Overwrite settles
-  it). Without this wait its first save, not throttled, could write the newer
-  design and then have the late write put the older one over it, with no
-  message. The new page's own close registers as usual: a third open is
-  capped at 10 s again, and its linked-file work waits for both.
+- **The new page reads the link, and starts its linked-file work, only once
+  the overtaken work has ended, with no bound.** The linked project takes one
+  snapshot of the design's registered close work when it is made
+  (`linkedEnded`): its link read (`ready`) and the first turn of its sync
+  (`LinkContext.after`: a write, throttled or the close's, the open check,
+  Save to Linked Folder, Save As…'s link, Load from disk, Overwrite) wait for
+  it. A close write or a Save to Linked Folder that lands after the open
+  records its link as usual, and the new page then reads that link: its open
+  check finds no change and its next save writes with no message; a real
+  change by someone else meanwhile still gets "changed on disk" from the open
+  check, and nothing is written. Without the wait, the page read the old link:
+  a late close write gave a false "changed on disk" (or, with the page's
+  first save not throttled, the late write put the older design over the
+  newer one with no message), and a late Save to Linked Folder left the page
+  thinking it was not linked, so nothing it saved reached the file.
+  Because of that wait the close reads autosave's status ("unsaved") when it
+  is called, not after the link read; "Save to Linked Folder" is offered only
+  once the link has been read (`LinkedProject.known`), and one that finds the
+  design linked by then does nothing.
+- **Close work registered while overtaken work of the design still runs is
+  overtaken from the start**: the page it closes waited for that work before
+  any linked-file work of its own, so it cannot end sooner, and the next open
+  does not wait 10 s for it again. Its link read and queue still wait for it
+  through the snapshot. No load is in that position: a load starts from a
+  conflict that an open check or a write found, and that page ran none before
+  the overtaken work ended.
 - **Desktop.** One window; a file opened from the system (`openExternalFile`)
   that is linked to a design navigates to that design's page, the same path:
   the same wait. A file that is not linked yet is imported as a new design,
@@ -748,9 +763,12 @@ design shut until a reload (only its linked-file work waits with no bound).
   close.
 - A linked-file step that never settles still holds up every other
   linked-file action of its page (amendment "one owner"), and now of every
-  page of that design opened after it: a reopen opens after 10 s, but its
-  writes, its open check and its link changes wait until the step ends
-  (nothing is written meanwhile; the edits are stored in the browser).
+  page of that design opened after it: a reopen opens after 10 s (later ones
+  at once), but its link read, writes, open check and link changes wait until
+  the step ends (nothing is written meanwhile; the edits are stored in the
+  browser). Each page opened and closed during the hang keeps its registry
+  entry, and its linked project with the design it held, until the step
+  ends.
 - A storage call that never settles while it holds a design's entry lock
   (a hung IndexedDB transaction or file write) holds up every later save,
   rename, trash, restore, link change, thumbnail and delete of that design, in

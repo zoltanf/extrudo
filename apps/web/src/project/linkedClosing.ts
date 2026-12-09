@@ -8,8 +8,9 @@
  * it holds the old design with the link on the loaded file, and writes that
  * design over it. So a design opens only once the linked work of its closed
  * pages has ended (at most `LINKED_CLOSE_WAIT_MS`), the way `allSaved` waits
- * for closing autosavers, and its own linked-file work starts only once that
- * work has ended, with no bound (`linkedEnded`). Another design, the home
+ * for closing autosavers, and it reads the link and starts its own
+ * linked-file work only once that work has ended, with no bound
+ * (`linkedEnded`). Another design, the home
  * screen and a design that is not linked don't wait.
  */
 import type { ProjectId } from '@extrudo/storage';
@@ -22,8 +23,9 @@ import { allSaved } from './autosave';
  * wait), and well beyond a normal write. After it the design opens and that
  * work is overtaken: a Load from disk still running stores and records
  * nothing more; a close write or a Save to Linked Folder still writes and
- * records its link when it lands, and the new page's linked-file work waits
- * for it (`linkedEnded`), then checks the file as usual.
+ * records its link when it lands. The new page reads the link, and starts any
+ * linked-file work, only once that work has ended (`linkedEnded`), so it has
+ * the link that work recorded.
  */
 export const LINKED_CLOSE_WAIT_MS = 10_000;
 
@@ -37,12 +39,20 @@ const closing = new Map<ProjectId, Set<Closing>>();
 
 /**
  * Registers a closing page's linked work (`done`, which settles when it has
- * ended): a later open of `id` waits for it. The answer says whether a later
- * page opened without waiting for it to end (`LINKED_CLOSE_WAIT_MS` passed).
+ * ended): a later open of `id` waits for it, unless it is overtaken. The
+ * answer says whether it is: a later page opened without waiting for it to
+ * end (`LINKED_CLOSE_WAIT_MS` passed), or it was registered while overtaken
+ * work of this design still ran.
  */
 export function closingLinked(id: ProjectId, done: Promise<unknown>): { overtaken(): boolean } {
-  const entry: Closing = { done, overtaken: false };
   let entries = closing.get(id);
+  // Work registered while overtaken work of this design still runs cannot end
+  // before it: the page it closes waited for that work before its own
+  // linked-file work (`linkedEnded`). So it counts as overtaken too, and the
+  // next open does not wait 10 s for it again. No load is ever in that
+  // position: a load starts from a conflict an open check or a write found,
+  // and none of that page's turns ran before the overtaken work ended.
+  const entry: Closing = { done, overtaken: [...(entries ?? [])].some((e) => e.overtaken) };
   if (!entries) {
     entries = new Set();
     closing.set(id, entries);

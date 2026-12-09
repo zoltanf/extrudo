@@ -611,6 +611,10 @@ async function projectSetup({
           await Promise.all(saves2);
           await settle();
         },
+        /** A change the user made, not saved yet. */
+        change: (name: string) => {
+          store2.getState().dispatch(addParameter({ parameter: mark(name) }));
+        },
         /** A change autosave saved, the throttle up; its write-back may still wait. */
         save: async (name: string) => {
           clock += 20_000;
@@ -1767,7 +1771,7 @@ describe('a design opened again while its linked close work runs (ADR-0065, amen
 });
 
 describe('opening again: a step that never settles, and what does not wait (ADR-0065, amendment of 2026-12-09: opened again)', () => {
-  it(`3. a close write that never settles: the design opens after ${LINKED_CLOSE_WAIT_MS / 1000} s; when that write lands, the next save says "changed on disk" and writes nothing`, async () => {
+  it(`3. a close write that never settles: the design opens after ${LINKED_CLOSE_WAIT_MS / 1000} s; when that write lands, the new page has the link it recorded, finds no change, and its next save writes with no message`, async () => {
     const t = await projectSetup();
     t.change('closing');
     t.folder.holds.write = true;
@@ -1783,16 +1787,21 @@ describe('opening again: a step that never settles, and what does not wait (ADR-
     await t.wait(200);
     const page = await opening;
     expect(page.design()).toEqual(['closing']);
-    expect(page.project.link()?.modified).toBe(before.modified);
+    // The link is read once that write has ended.
+    expect(page.project.link()).toBeUndefined();
     expect(page.texts()).toEqual([]);
+    expect(t.file().modified).toBe(before.modified);
     // The hung write lands at last.
     t.folder.holds.write = false;
     t.folder.releaseAll();
     await settle();
+    await page.checked;
     expect(t.onDisk()).toEqual(['closing']);
+    expect(page.project.link()).toEqual((await t.projects.get(t.id))?.linked);
+    expect(page.project.link()?.modified).toBe(t.file().modified);
     await page.edit('again');
-    expect(page.texts()).toEqual(['Bracket.extrudo changed on disk.']);
-    expect(t.onDisk()).toEqual(['closing']);
+    expect(page.texts()).toEqual([]);
+    expect(t.onDisk()).toEqual(['closing', 'again']);
   });
 
   it(`3. a load that runs past the cap: the design opens after ${LINKED_CLOSE_WAIT_MS / 1000} s with the old design and the old link, the change reported; the load, overtaken, stores and links nothing, and nothing is written`, async () => {
@@ -1951,7 +1960,7 @@ describe('after the cap: the new page writes nothing while the overtaken work ru
     return { ...t, page, before };
   }
 
-  it('the new page\'s first save waits for the hung close write; when it lands, the save says "changed on disk" and writes nothing', async () => {
+  it("the new page's first save waits for the hung close write; when it lands, the new page has its link and writes the save with no message", async () => {
     const t = await hungClose();
     await t.page.save('again');
     await t.wait(1_000);
@@ -1960,10 +1969,31 @@ describe('after the cap: the new page writes nothing while the overtaken work ru
     expect(t.page.texts()).toEqual([]);
     t.folder.releaseAll();
     await settle();
+    await t.page.checked;
     await t.page.writesDone();
     await settle();
-    expect(t.onDisk()).toEqual(['closing']);
+    expect(t.page.texts()).toEqual([]);
+    expect(t.onDisk()).toEqual(['closing', 'again']);
+    expect((await t.projects.get(t.id))?.linked).toEqual(t.page.project.link());
+  });
+
+  it('a real change by someone else while the close write hung still says "changed on disk", and writes nothing', async () => {
+    const t = await hungClose();
+    await t.page.save('again');
+    // The hung write lands, its link record waits; meanwhile another program writes the file.
+    t.holds.link = true;
+    t.folder.releaseAll();
+    await vi.waitFor(() => expect(t.linkWaits).toHaveLength(1));
+    t.folder.files.set('Bracket.extrudo', { bytes: theirs(), modified: 77_777 });
+    t.holds.link = false;
+    t.releaseLinks();
+    await settle();
+    await t.page.checked;
+    await t.page.writesDone();
+    await settle();
     expect(t.page.texts()).toEqual(['Bracket.extrudo changed on disk.']);
+    expect(t.file().modified).toBe(77_777);
+    expect(t.onDisk()).toEqual(['fromDisk']);
   });
 
   it('a close write that never lands: the new page writes nothing, however long', async () => {
@@ -1975,31 +2005,100 @@ describe('after the cap: the new page writes nothing while the overtaken work ru
     t.folder.releaseAll();
   });
 
-  it(`the new page closes while its write waits: a third open is capped at ${LINKED_CLOSE_WAIT_MS / 1000} s too, and writes only after both`, async () => {
+  it('the new page closes while its write waits: a third open opens at once, and writes only after both, with their links', async () => {
     const t = await hungClose();
     await t.page.save('again');
-    void t.page.close();
+    const closing2 = t.page.close();
     await settle();
-    expect(linkedClosing(t.id)).toBe(true);
     let opened = false;
     const opening = t.reopen().finally(() => {
       opened = true;
     });
-    await t.wait(LINKED_CLOSE_WAIT_MS - 100);
-    expect(opened).toBe(false);
-    await t.wait(200);
+    // The second page's close work cannot end before the hung write: no wait for it.
+    await settle();
+    expect(opened).toBe(true);
     const third = await opening;
     expect(third.design()).toEqual(['closing', 'again']);
     await third.save('third');
     await t.wait(1_000);
     expect(t.file()).toBe(t.before);
+    // The hung write lands; the second page's close write, after it, hangs in turn.
+    t.folder.holds.write = true;
+    t.folder.waiting.shift()?.();
+    await vi.waitFor(() => expect(t.folder.waiting).toHaveLength(1));
+    await settle();
+    // The third page waits for the second page's close work too: nothing of it started.
+    expect(t.folder.waiting).toHaveLength(1);
+    expect(t.onDisk()).toEqual(['closing']);
+    t.folder.holds.write = false;
     t.folder.releaseAll();
     await settle();
-    await Promise.all([t.page.writesDone(), third.writesDone()]);
+    expect(await closing2).toMatchObject({ kind: 'written' });
+    await third.checked;
+    await third.writesDone();
     await settle();
-    // The hung write landed; neither later page wrote over it.
+    expect(third.texts()).toEqual([]);
+    expect(t.page.texts()).toEqual([]);
+    expect(t.onDisk()).toEqual(['closing', 'again', 'third']);
+    expect((await t.projects.get(t.id))?.linked).toEqual(third.project.link());
+  });
+
+  it('the new page closes while its link read waits, with an unsaved change: its close writes that change once the hung write has ended', async () => {
+    const t = await hungClose();
+    t.page.change('last');
+    const closing2 = t.page.close();
+    await t.wait(1_000);
+    expect(t.file()).toBe(t.before);
+    t.folder.releaseAll();
+    expect(await closing2).toMatchObject({ kind: 'written' });
+    expect(t.onDisk()).toEqual(['closing', 'last']);
+  });
+
+  it('the new page closes with nothing owed: only the hung write reaches the file', async () => {
+    const t = await hungClose();
+    const closing2 = t.page.close();
+    await t.wait(1_000);
+    t.folder.releaseAll();
+    expect(await closing2).toEqual({ kind: 'skipped' });
     expect(t.onDisk()).toEqual(['closing']);
-    expect(third.texts()).toEqual(['Bracket.extrudo changed on disk.']);
+    expect(t.file().modified).toBe(t.before.modified + 1_000);
+  });
+
+  it('a Save to Linked Folder that hangs, its page closed: the page opened after the cap is linked once it lands, writes its next save and its close, and a second Save to Linked Folder does nothing', async () => {
+    const t = await projectSetup({ linked: false });
+    await settle();
+    t.folder.holds.write = true;
+    const linking = t.project.linkNow();
+    await vi.waitFor(() => expect(t.folder.waiting).toHaveLength(1));
+    t.folder.holds.write = false;
+    void t.close();
+    const opening = t.reopen();
+    await t.wait(LINKED_CLOSE_WAIT_MS + 100);
+    const page = await opening;
+    expect(page.project.link()).toBeUndefined();
+    // Clicked while it waits (the app offers it only once the link is known).
+    const again = page.project.linkNow();
+    let known: unknown = 'waiting';
+    void page.project.known().then((link) => {
+      known = link;
+    });
+    await settle();
+    expect(known).toBe('waiting');
+    t.folder.releaseAll();
+    expect(await linking).toMatchObject({ kind: 'written' });
+    await settle();
+    await page.checked;
+    const stored = (await t.projects.get(t.id))?.linked;
+    expect(stored?.file).toBe('Bracket.extrudo');
+    expect(page.project.link()).toEqual(stored);
+    expect(known).toEqual(stored);
+    expect(await again).toEqual({ kind: 'skipped' });
+    await page.edit('again');
+    expect(page.texts()).toEqual([]);
+    expect(t.onDisk()).toEqual(['again']);
+    page.change('last');
+    expect(await page.close()).toMatchObject({ kind: 'written' });
+    expect(t.onDisk()).toEqual(['again', 'last']);
   });
 
   it('keeps what main does: a wait the page gave up before the cap overtakes nothing: the load goes on as if nobody had waited', async () => {
