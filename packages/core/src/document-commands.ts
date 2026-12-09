@@ -59,7 +59,8 @@ export const renameDocument = defineCommand<{ name: string }>(
  * carried (P4-03b), and its groups come back with the timeline they were folds
  * of (ADR-0065 §1). The annotation counter never goes back: a number given
  * since the version was saved is not given again (ADR-0126 §2). With `name`,
- * the name comes back too, in the same step: Load from disk takes the file's
+ * the name comes back too, in the same step (trimmed, as a rename stores it;
+ * one with nothing in it is not taken): Load from disk takes the file's
  * version of the design (ADR-0065, amendment of 2026-12-09); a version from
  * the versions panel keeps the name.
  */
@@ -67,7 +68,11 @@ export const restoreVersion = defineCommand<{ doc: ExtrudoDocument; name?: boole
   'document.restoreVersion',
   'Restore version',
   (draft, { doc, name }) => {
-    if (name) draft.name = doc.name;
+    if (name) {
+      // As a rename stores it (trimmed); a name with nothing in it keeps this one.
+      const taken = doc.name.trim();
+      if (taken) draft.name = taken;
+    }
     draft.settings = doc.settings;
     draft.parameters = doc.parameters;
     draft.features = doc.features;

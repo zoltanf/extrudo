@@ -38,20 +38,33 @@ export async function saveVersion(
 }
 
 /**
- * What a version holds that `restoreVersion` brings back (not the ID or dates;
- * the name only when the restore takes it).
+ * Whether two documents are the same design: equal in everything a document
+ * carries apart from its ID and `meta` (the dates, and the app version that
+ * saved it last: storage sets all three when it saves), whatever the order of
+ * their keys, and with a key that is absent the same as one that is
+ * undefined. Without `name`, the names may differ (a version restored from
+ * the versions panel keeps the design's name). Load from disk uses it to see
+ * whether the restored design is the file's (ADR-0065, amendment of
+ * 2026-12-09), and a restore to see whether the newest version already holds
+ * the design.
  */
-function content(doc: ExtrudoDocument, name: boolean): string {
-  const { settings, parameters, features, timelineMarker, bodies, views } = doc;
-  return JSON.stringify({
-    ...(name && { name: doc.name }),
-    settings,
-    parameters,
-    features,
-    timelineMarker,
-    bodies,
-    views,
-  });
+export function sameDesign(
+  a: ExtrudoDocument,
+  b: ExtrudoDocument,
+  { name = true }: { name?: boolean } = {},
+): boolean {
+  const design = ({ id: _id, meta: _meta, name: docName, ...rest }: ExtrudoDocument) =>
+    canonical(name ? { ...rest, name: docName } : rest);
+  return design(a) === design(b);
+}
+
+/** JSON with every object's keys sorted (`JSON.stringify` drops undefined values). */
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) =>
+    v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)))
+      : v,
+  );
 }
 
 export interface Restored {
@@ -64,7 +77,8 @@ export interface Restored {
 /**
  * Puts `doc` back into the open design as one undo step, keeping what the
  * design holds now as a version first ("Before restoring …"), unless the
- * newest version already is that state. `restoreVersion` is this with a
+ * newest version already is that design (`sameDesign`: everything the
+ * restore replaces; the name only when the restore takes it). `restoreVersion` is this with a
  * version's document in hand; the linked folder's "Load from disk" is it with
  * a file's (P4-09, ADR-0065 §3).
  */
@@ -79,7 +93,7 @@ async function restoreInto(
   const current = ctx.store.getState().doc;
   const same =
     newest !== undefined &&
-    content(await ctx.projects.loadVersion(id, newest.number), name) === content(current, name);
+    sameDesign(await ctx.projects.loadVersion(id, newest.number), current, { name });
   const kept = same ? undefined : await saveVersion(ctx, `Before restoring ${label}`);
   ctx.store.getState().dispatch(restoreVersionCommand({ doc, ...(name && { name: true }) }));
   return kept;

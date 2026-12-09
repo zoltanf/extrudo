@@ -743,4 +743,14 @@ describe('restoreVersion', () => {
     expect(result.doc.meta).toEqual(now.meta);
     expect(history.undo(result.doc)).toEqual(now);
   });
+  it('with `name`, takes the name as a rename stores it: trimmed, and not at all when nothing is left', () => {
+    const now = sampleDocument();
+    const padded = applyCommand(
+      now,
+      restoreVersion({ doc: { ...now, name: '  Theirs ' }, name: true }),
+    );
+    expect(padded.doc.name).toBe('Theirs');
+    const blank = applyCommand(now, restoreVersion({ doc: { ...now, name: '   ' }, name: true }));
+    expect(blank.doc.name).toBe(now.name);
+  });
 });

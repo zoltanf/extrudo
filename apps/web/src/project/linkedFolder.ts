@@ -32,6 +32,7 @@ import {
   nameTaken,
 } from './linkedSync';
 import { endBeforeRestore } from './restoreGuard';
+import { sameDesign } from './versions';
 
 export interface LinkedContext {
   /** The folder this browser has linked (ADR-0065 §3). */
@@ -106,27 +107,6 @@ async function writable(folders: LinkedFolders): Promise<FolderLink> {
 
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
-
-/**
- * Whether two documents are the same design: equal in everything a document
- * carries apart from its ID and `meta` (the dates, and the app version that
- * saved it last: storage sets all three when it saves), whatever the order of
- * their keys, and with a key that is absent the same as one that is
- * undefined (ADR-0065, amendment of 2026-12-09).
- */
-export function sameDesign(a: ExtrudoDocument, b: ExtrudoDocument): boolean {
-  const design = ({ id: _id, meta: _meta, ...rest }: ExtrudoDocument) => canonical(rest);
-  return design(a) === design(b);
-}
-
-/** JSON with every object's keys sorted (`JSON.stringify` drops undefined values). */
-function canonical(value: unknown): string {
-  return JSON.stringify(value, (_key, v: unknown) =>
-    v && typeof v === 'object' && !Array.isArray(v)
-      ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)))
-      : v,
-  );
-}
 
 export function createLinkedProject(ctx: LinkedContext): LinkedProject {
   const id = ctx.store.getState().doc.id;
@@ -262,8 +242,8 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
     let read: { modified: number; sha256: string };
     /** The design as the restore put it in, before any later change. */
     let doc: ExtrudoDocument;
-    /** Whether that design is the file's (`sameDesign`). */
-    let same: boolean;
+    /** The file's design, as read. */
+    let file: ExtrudoDocument;
     try {
       const { bytes, modified } = await readFile(current.file);
       // No write-back runs until the link is on the loaded file: this is an
@@ -287,11 +267,19 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       endBeforeRestore();
       await ctx.restore({ ...archive.doc, id }, current.file);
       doc = ctx.store.getState().doc;
-      same = sameDesign(doc, archive.doc);
+      file = archive.doc;
     } catch (error) {
       ctx.notify('error', `Couldn't load ${current.file}: ${describeError(error)}`);
       return;
     }
+    // Whether the restored design is the file's. Outside the try above: the
+    // design is restored by now. Both are documents read from JSON, so the
+    // comparison has nothing to throw on; if it ever did, they count as
+    // different, and one write stays owed.
+    let same = false;
+    try {
+      same = sameDesign(doc, file);
+    } catch {}
     try {
       // The stored design is the loaded one before the link moves to the
       // file: the restore may have stored the design as it was (keeping it as

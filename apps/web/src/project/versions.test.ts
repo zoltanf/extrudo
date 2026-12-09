@@ -1,9 +1,18 @@
 import {
+  type AnnotationId,
+  addAnnotation,
+  addComponent,
+  addConfiguration,
   addParameter,
+  addSheet,
+  type Command,
+  type ComponentId,
+  type ConfigurationId,
   createDocument,
   createDocumentStore,
   type ParameterId,
   renameDocument,
+  type SheetId,
 } from '@extrudo/core';
 import { memoryProjectStore } from '@extrudo/storage';
 import { describe, expect, it } from 'vitest';
@@ -13,6 +22,7 @@ import {
   openVersionCopy,
   restoreDocument,
   restoreVersion,
+  sameDesign,
   saveVersion,
   type VersionContext,
   versionsLabel,
@@ -141,6 +151,92 @@ describe('versions', () => {
     );
     expect(kept).toMatchObject({ number: 2, name: 'Plate' });
     expect((await projects.loadVersion(id, 2)).name).toBe('Plate');
+  });
+
+  /** Changes a version's six-field check missed: everything else the restore replaces. */
+  const elsewhere: [string, () => Command][] = [
+    [
+      'a drawing sheet',
+      () =>
+        addSheet({
+          sheet: {
+            id: 's1' as SheetId,
+            name: 'Sheet 1',
+            size: 'A3',
+            orientation: 'landscape',
+            scale: [1, 2],
+            projection: 'first',
+            decimals: 1,
+            views: [],
+            items: [],
+          },
+        }),
+    ],
+    [
+      'an annotation',
+      () =>
+        addAnnotation({
+          id: 'n1' as AnnotationId,
+          text: 'M4',
+          anchor: { kind: 'free', at: [0, 0, 0] },
+        }),
+    ],
+    ['a component', () => addComponent({ id: 'c1' as ComponentId, name: 'Lid' })],
+    [
+      'a configuration',
+      () =>
+        addConfiguration({
+          configuration: { id: 'k1' as ConfigurationId, name: 'Big', values: {} },
+        }),
+    ],
+  ];
+
+  it.each(elsewhere)(
+    'keeps a version before a restore from the versions panel when only %s was added',
+    async (_kind, change) => {
+      const { ctx, store, projects } = await setup();
+      const id = store.getState().doc.id;
+      await saveVersion(ctx, 'one');
+      store.getState().dispatch(change());
+      const added = store.getState().doc;
+      const { kept } = await restoreVersion(ctx, 1);
+      expect(kept).toMatchObject({ number: 2, description: 'Before restoring V1' });
+      expect(sameDesign(await projects.loadVersion(id, 2), added)).toBe(true);
+    },
+  );
+
+  it.each(elsewhere)(
+    'keeps a version before Load from disk when only %s was added',
+    async (_kind, change) => {
+      const { ctx, store, projects } = await setup();
+      const id = store.getState().doc.id;
+      await saveVersion(ctx, 'one');
+      store.getState().dispatch(change());
+      const added = store.getState().doc;
+      const { kept } = await restoreDocument(
+        ctx,
+        createDocument({ name: 'Theirs' }),
+        'Bracket.extrudo',
+      );
+      expect(kept).toMatchObject({ number: 2, description: 'Before restoring Bracket.extrudo' });
+      expect(sameDesign(await projects.loadVersion(id, 2), added)).toBe(true);
+    },
+  );
+
+  it('keeps what main does: no version is kept before Load from disk when the newest one holds the design, its name included', async () => {
+    const { ctx, store, projects, addWall } = await setup();
+    const [, sheet] = elsewhere[0] ?? [];
+    expect(sheet).toBeDefined();
+    if (sheet) store.getState().dispatch(sheet());
+    addWall('a');
+    await saveVersion(ctx, 'one');
+    const { kept } = await restoreDocument(
+      ctx,
+      createDocument({ name: 'Theirs' }),
+      'Bracket.extrudo',
+    );
+    expect(kept).toBeUndefined();
+    expect(await projects.versions(store.getState().doc.id)).toHaveLength(1);
   });
 
   it('opens a version as a new design and leaves this one alone', async () => {

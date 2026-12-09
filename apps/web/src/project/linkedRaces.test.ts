@@ -28,9 +28,9 @@ import type { ToastOptions } from '../design-system';
 import type { FolderFile, LinkedFolders, Platform } from '../platform';
 import { openExternalFile } from './actions';
 import { AUTOSAVE_DELAY, closeAutosaver, createAutosaver, modelSettled } from './autosave';
-import { createLinkedProject, sameDesign } from './linkedFolder';
+import { createLinkedProject } from './linkedFolder';
 import { createLinkSync, type LinkContext, type LinkOutcome, type LinkTimer } from './linkedSync';
-import { restoreDocument } from './versions';
+import { restoreDocument, sameDesign } from './versions';
 
 // The hash goes through a spy, so a test can hold one open (race (c)).
 vi.mock('@extrudo/storage', async (importOriginal) => {
@@ -919,6 +919,29 @@ describe('(d) Load from disk: no older design written over the loaded file', () 
   });
 });
 
+/**
+ * Another computer's write reaches this one through the synced folder: the
+ * file gets those bytes and a new time, the open check finds the change, and
+ * Load from disk takes it (the throttle up, so a write it owed goes at once).
+ * Answers the file as it was read.
+ */
+async function syncedIn(
+  t: Awaited<ReturnType<typeof projectSetup>>,
+  bytes: Uint8Array,
+  modified: number,
+) {
+  t.folder.files.set('Bracket.extrudo', { bytes, modified });
+  const read = t.file();
+  await t.project.opened();
+  const toast = t.notifications.at(-1);
+  expect(toast?.text).toBe('Bracket.extrudo changed on disk.');
+  const told = t.notifications.length;
+  t.passThrottle();
+  toast?.options?.actions?.[0]?.run();
+  await loaded({ ...t, told });
+  return read;
+}
+
 describe('Load from disk leaves the file as read (ADR-0065, amendment of 2026-12-09: Load from disk)', () => {
   it('1. no edit after the load: no write at once, none when the throttle is up, none on close; the file and the link are as read', async () => {
     const t = await conflicted();
@@ -998,19 +1021,69 @@ describe('Load from disk leaves the file as read (ADR-0065, amendment of 2026-12
     expect(t.file()).toBe(written);
   });
 
-  it("2. it converges: a load of that file where the design's counter is not higher writes nothing", async () => {
-    const t = await conflicted({ local: { annotationCounter: 3 } });
-    t.folder.files.set('Bracket.extrudo', {
-      bytes: theirs({ annotationCounter: 7 }),
-      modified: 99_999,
-    });
-    const read = t.file();
+  it("2. keeps what main does: a file whose `groups: []` the restore drops isn't the file's design: one write, then none", async () => {
+    const t = await conflicted();
+    t.folder.files.set('Bracket.extrudo', { bytes: theirs({ groups: [] }), modified: 99_999 });
+    expect(readArchive(t.file().bytes).doc.groups).toEqual([]);
     t.passThrottle();
     t.load.run();
     await loaded(t);
-    expect(t.store.getState().doc.annotationCounter).toBe(7);
+    expect(t.store.getState().doc.groups).toBeUndefined();
+    const written = t.file();
+    expect(written.modified).not.toBe(99_999);
+    expect(readArchive(written.bytes).doc.groups).toBeUndefined();
+    t.passThrottle();
+    t.timers.fire();
+    await writesDone(t);
     expect(await t.close()).toEqual({ kind: 'skipped' });
-    expect(t.file()).toBe(read);
+    expect(t.file()).toBe(written);
+  });
+
+  it("2. keeps what main does: a file name with nothing in it isn't taken: the design keeps its name, and that one write puts it in the file", async () => {
+    const t = await conflicted();
+    t.folder.files.set('Bracket.extrudo', { bytes: theirs({ name: '   ' }), modified: 99_999 });
+    t.passThrottle();
+    t.load.run();
+    await loaded(t);
+    expect(t.store.getState().doc.name).toBe('Bracket');
+    expect(t.design()).toEqual(['fromDisk']);
+    const written = t.file();
+    expect(readArchive(written.bytes).doc.name).toBe('Bracket');
+    expect(await t.close()).toEqual({ kind: 'skipped' });
+    expect(t.file()).toBe(written);
+  });
+
+  it('2. two computers settle: A (counter 7) loads and writes; B (counter 3) loads that and writes nothing', async () => {
+    const a = await conflicted({ local: { annotationCounter: 7 } });
+    a.passThrottle();
+    a.load.run();
+    await loaded(a);
+    const fromA = a.file();
+    expect(fromA.modified).not.toBe(99_999);
+    const b = await projectSetup({ local: { annotationCounter: 3 } });
+    const read = await syncedIn(b, fromA.bytes, 300_000);
+    expect(b.store.getState().doc.annotationCounter).toBe(7);
+    expect(b.file()).toBe(read);
+    expect(await b.close()).toEqual({ kind: 'skipped' });
+    expect(b.file()).toBe(read);
+  });
+
+  it("2. two computers settle: A (7) writes, B (9) still higher writes once more, A's next load writes nothing", async () => {
+    const a = await conflicted({ local: { annotationCounter: 7 } });
+    a.passThrottle();
+    a.load.run();
+    await loaded(a);
+    const b = await projectSetup({ local: { annotationCounter: 9 } });
+    const readB = await syncedIn(b, a.file().bytes, 300_000);
+    const fromB = b.file();
+    expect(fromB).not.toBe(readB);
+    expect(readArchive(fromB.bytes).doc.annotationCounter).toBe(9);
+    expect(await b.close()).toEqual({ kind: 'skipped' });
+    const readA = await syncedIn(a, fromB.bytes, 400_000);
+    expect(a.store.getState().doc.annotationCounter).toBe(9);
+    expect(a.file()).toBe(readA);
+    expect(await a.close()).toEqual({ kind: 'skipped' });
+    expect(a.file()).toBe(readA);
   });
 
   it("1. a close during the load's store of the loaded design writes nothing", async () => {
