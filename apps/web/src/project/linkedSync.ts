@@ -11,10 +11,10 @@
  * LINK_THROTTLE_MS} and with the throttle trailing, and once more when the
  * project closes if the file is owed anything. Before writing, the file's own
  * `lastModified` is compared with the one recorded in the project index:
- * someone else changed the file, so nothing is written. A time that moved over the same bytes is not a
- * change: a sync client (most likely Google Drive's G: drive) can touch the
- * time of a file it uploads, and every write after that was a false conflict
- * (issue #155).
+ * someone else changed the file, so nothing is written. A time that moved
+ * over the same bytes is not a change: a sync client (most likely Google
+ * Drive's G: drive) can touch the time of a file it uploads, and every write
+ * after that was a false conflict (issue #155).
  * So the link also keeps the bytes' hash, and a file whose hash still matches
  * is written as usual.
  *
