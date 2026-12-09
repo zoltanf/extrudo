@@ -817,7 +817,8 @@ export async function exportProject(platform: Platform, id: ProjectId, name: str
  * project to a path the user picks, and links the design to that file, the
  * way a linked folder does (ADR-0065 §3): through the open linked project
  * where there is one (`adopt`, issue #155), else in the index only. Answers
- * the chosen file's name, or `undefined` when the user cancelled.
+ * the chosen file's name (the last part of its path, possibly empty), or
+ * `undefined` when the user cancelled.
  *
  * The document the new file is built from is the one autosave stored last,
  * taken before the export: `adopt` compares it with the stored design when
@@ -837,7 +838,7 @@ export async function saveProjectAs(
     autosave: Pick<Autosaver, 'flush' | 'lastStored'> | undefined;
     /** The design's name as it is when the file is written. */
     name: () => string;
-    adopt: ((link: LinkedFile, exported?: ExtrudoDocument) => Promise<void>) | undefined;
+    adopt: ((link: LinkedFile, exported: ExtrudoDocument | undefined) => Promise<void>) | undefined;
   },
 ): Promise<string | undefined> {
   const saveAs = platform.files.saveAs;

@@ -211,7 +211,10 @@ function ProjectEditor({
             name: () => store.getState().doc.name,
             adopt,
           })
-            .then((chosen) => chosen && push('success', `Saved ${chosen}.`))
+            .then((chosen) => {
+              // `undefined`: the dialog was cancelled. A name, even an empty one, is said.
+              if (chosen !== undefined) push('success', `Saved ${chosen}.`);
+            })
             .catch((error: unknown) => push('error', describeError(error)));
         },
       }),

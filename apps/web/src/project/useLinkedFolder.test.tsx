@@ -1,9 +1,15 @@
 // @vitest-environment jsdom
 /**
- * `useLinkedFolder` mounted the way React mounts it (ADR-0065, amendment of
- * 2026-12-09: development builds): once, and twice the StrictMode way (development
- * builds run an effect's cleanup and the effect again on a first mount). The
- * project the mounted page uses must be open either way: its saves reach the
+ * `useLinkedFolder` composed as `ProjectEditor` composes it (ADR-0065,
+ * amendment of 2026-12-09: Save As…, its correction on development builds),
+ * mounted once (a production build) and the StrictMode way (development
+ * builds run an effect's cleanup and the effect again on a component's first
+ * mount). The
+ * hook closes its linked project in its cleanup, for good; it relies on the
+ * autosaver, and with it the project, existing only after the page's first
+ * mount (`useAutosave` makes it in an effect and keeps it in state), so the
+ * StrictMode double mount has no project to close. These tests guard that
+ * composition: the page's project is open either way, its saves reach the
  * file, its open check runs once, and only the real unmount closes it.
  */
 import { addParameter, createDocument, createDocumentStore, type ParameterId } from '@extrudo/core';
@@ -14,23 +20,37 @@ import {
   sha256Hex,
   writeArchive,
 } from '@extrudo/storage';
-import { act, cleanup, render, renderHook } from '@testing-library/react';
-import { type ReactNode, StrictMode, useEffect, useState } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { act, cleanup, render } from '@testing-library/react';
+import { StrictMode, useEffect, useState } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ToastOptions } from '../design-system';
 import type { ExternalFiles, FolderFile, LinkedFolders, Platform } from '../platform';
 import { type Autosaver, closeAutosaver, createAutosaver } from './autosave';
 import { linkedClosing } from './linkedClosing';
 import { type LinkedFolderHandle, useLinkedFolder } from './useLinkedFolder';
 
+// The hash at once: Node's digest runs on its thread pool, which no number of
+// event-loop turns is sure to wait for (as in `linkedRaces.test.ts`).
+vi.mock('@extrudo/storage', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@extrudo/storage')>();
+  return {
+    ...actual,
+    sha256HexAsync: (bytes: Uint8Array) => Promise.resolve(actual.sha256Hex(bytes)),
+  };
+});
+
 afterEach(cleanup);
 
 const FILE = 'Bracket.extrudo';
 
-/** Lets pending promises and short timers run, inside `act`. */
-const settle = (ms = 30) =>
+/**
+ * Lets the pending work run, inside `act`: a number of turns of the event
+ * loop, none of them waiting for the clock (with the hash mocked, everything
+ * here settles through promises; the throttle's timer is never waited for).
+ */
+const settle = () =>
   act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, ms));
+    for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve));
   });
 
 /**
@@ -132,43 +152,12 @@ async function setup({ linked = true }: { linked?: boolean } = {}) {
 
 type Setup = Awaited<ReturnType<typeof setup>>;
 
-/** No StrictMode: what a production build does. */
-const Plain = ({ children }: { children: ReactNode }) => <>{children}</>;
-
-/**
- * The hook given an autosaver at its first mount, so the StrictMode double
- * mount reaches the linked project. The throttle is up for the first save:
- * nothing was written in this page yet.
- */
-function mountHook(t: Setup, wrapper: typeof StrictMode | typeof Plain) {
-  const autosave = createAutosaver({ store: t.store, projects: t.projects });
-  const hook = renderHook(
-    () =>
-      useLinkedFolder({
-        id: t.id,
-        store: t.store,
-        autosave,
-        platform: t.platform,
-        notify: t.notify,
-      }),
-    { wrapper },
-  );
-  return {
-    autosave,
-    handle: () => hook.result.current,
-    /** The page closes, as `ProjectEditor` closes it: autosave's cleanup, then the hook's. */
-    unmount: () => {
-      closeAutosaver(autosave);
-      hook.unmount();
-    },
-  };
-}
-
 /**
  * As `ProjectEditor` composes it: the autosaver is made in an effect and kept
- * in state (`useAutosave`), so the hook first runs without one.
+ * in state (`useAutosave`), so the hook first runs without one. `strict`
+ * wraps it in `<StrictMode>`, as the app's entry files do.
  */
-function mountPage(t: Setup, wrapper: typeof StrictMode | typeof Plain) {
+function mountPage(t: Setup, strict: boolean) {
   let autosaver: Autosaver | undefined;
   let handle: LinkedFolderHandle = {};
   function Page() {
@@ -189,7 +178,7 @@ function mountPage(t: Setup, wrapper: typeof StrictMode | typeof Plain) {
     return null;
   }
   const page = render(
-    wrapper === StrictMode ? (
+    strict ? (
       <StrictMode>
         <Page />
       </StrictMode>
@@ -217,29 +206,24 @@ async function edit(t: Setup, autosave: Autosaver, name: string) {
 }
 
 const mounts = [
-  ['StrictMode, the autosaver at the first mount', StrictMode, mountHook],
-  ['StrictMode, as the page composes it', StrictMode, mountPage],
-  ['production (no StrictMode), as the page composes it', Plain, mountPage],
-  ['production (no StrictMode), the autosaver at the first mount', Plain, mountHook],
+  ['the StrictMode way (development builds)', true],
+  ['once (production builds)', false],
 ] as const;
 
 describe.each(mounts)(
-  'mounted %s (ADR-0065, amendment of 2026-12-09: development builds)',
-  (_, wrapper, mount) => {
-    const saver = (m: ReturnType<typeof mountHook> | ReturnType<typeof mountPage>) =>
-      typeof m.autosave === 'function' ? m.autosave() : m.autosave;
-
-    it('1. one open check, a save reaches the file, and the real unmount writes the close write once', async () => {
+  'the page mounted %s (ADR-0065, amendment of 2026-12-09: Save As…)',
+  (_, strict) => {
+    it('one open check, a save reaches the file, and the real unmount writes the close write once', async () => {
       const t = await setup();
-      const m = mount(t, wrapper);
-      // 2. The double mount leaves no closing work behind it.
+      const m = mountPage(t, strict);
+      // The double mount leaves no closing work behind it.
       expect(linkedClosing(t.id)).toBe(false);
       await settle();
       expect(linkedClosing(t.id)).toBe(false);
       // The open check looked at the folder once.
       expect(t.counts.list).toBe(1);
       expect(t.counts.writes).toBe(0);
-      await edit(t, saver(m), 'saved');
+      await edit(t, m.autosave(), 'saved');
       expect(t.onDisk()).toEqual(['saved']);
       expect(t.counts.writes).toBe(1);
       // An edit not stored yet, then the page closes: the close stores it and writes it.
@@ -252,23 +236,23 @@ describe.each(mounts)(
       expect(t.notifications).toEqual([]);
     });
 
-    it('1. with nothing owed, the real unmount writes nothing', async () => {
+    it('with nothing owed, the real unmount writes nothing', async () => {
       const t = await setup();
-      const m = mount(t, wrapper);
+      const m = mountPage(t, strict);
       await settle();
-      await edit(t, saver(m), 'saved');
+      await edit(t, m.autosave(), 'saved');
       m.unmount();
       await settle();
       expect(t.counts.writes).toBe(1);
     });
 
-    it('1. a change on disk at the open: one toast, and its Overwrite button works', async () => {
+    it('a change on disk at the open: one toast, and its Overwrite button works', async () => {
       const t = await setup();
       t.files.set(FILE, {
         bytes: writeArchive(createDocument({ name: 'Theirs' })),
         modified: 99_999,
       });
-      const m = mount(t, wrapper);
+      const m = mountPage(t, strict);
       await settle();
       expect(t.notifications.map((n) => n.text)).toEqual([`${FILE} changed on disk.`]);
       const overwrite = t.notifications[0]?.options?.actions?.[1];
@@ -283,9 +267,9 @@ describe.each(mounts)(
       await settle();
     });
 
-    it('1. Save to Linked Folder links the design, and its next save reaches the file (through the throttle: the close writes it)', async () => {
+    it('Save to Linked Folder links the design, and its next save reaches the file (through the throttle: the close writes it)', async () => {
       const t = await setup({ linked: false });
-      const m = mount(t, wrapper);
+      const m = mountPage(t, strict);
       await settle();
       const linkNow = m.handle().linkNow;
       expect(linkNow).toBeDefined();
@@ -294,7 +278,7 @@ describe.each(mounts)(
       expect(t.notifications.map((n) => n.text)).toEqual([`Saved ${FILE} to the linked folder.`]);
       expect(m.handle().linkNow).toBeUndefined();
       // The first write was just now: this save waits for the throttle.
-      await edit(t, saver(m), 'after');
+      await edit(t, m.autosave(), 'after');
       expect(t.counts.writes).toBe(1);
       m.unmount();
       await settle();
@@ -302,9 +286,9 @@ describe.each(mounts)(
       expect(t.counts.writes).toBe(2);
     });
 
-    it("1. Save As…'s link: the design is written to the new file from the next save on", async () => {
+    it("Save As…'s link: the design is written to the new file from the next save on", async () => {
       const t = await setup();
-      const m = mount(t, wrapper);
+      const m = mountPage(t, strict);
       await settle();
       const path = '/elsewhere/Copy.extrudo';
       const bytes = await t.projects.archiveBytes(t.id);
@@ -316,10 +300,10 @@ describe.each(mounts)(
         external: true,
       };
       await act(async () => {
-        await m.handle().adopt?.(link, saver(m).lastStored());
+        await m.handle().adopt?.(link, m.autosave().lastStored());
       });
       expect((await t.projects.get(t.id))?.linked).toEqual(link);
-      await edit(t, saver(m), 'after');
+      await edit(t, m.autosave(), 'after');
       expect(t.at(path)).toEqual(['after']);
       expect(t.counts.writes).toBe(0);
       m.unmount();

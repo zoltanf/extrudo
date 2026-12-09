@@ -1683,25 +1683,24 @@ outside the autosaver, so `lastStored()` can be older than storage after a
 failed autosave.
 **Amendment (2026-12-09, Save As… with a write owed):** Save As… runs in
 `saveProjectAs` (`actions.ts`), which takes **`Autosaver.lastStored()` after
-the flush and before the export** and passes it to `adopt(link, exported)`.
-In `adopt`'s exclusive turn: stored design `=== exported` → `holding = {
-exported, new link }`, so `holds()` makes nothing owed to the new file (a save
-owed to the old one, a waiting throttled write, a failed write) until autosave
-stores another design; stored `!== exported` (an edit stored after the export,
-even one whose write-back went to the old file or met a change there) →
-`void sync.saved()` inside the turn: one owed write after it, through the
-throttle. Never compare with whatever is stored when `adopt` runs, never take
-`exported` after the dialog, and never clear the sync's owed state instead
-(the edit would miss the new file).
-**Same amendment, development builds:** `useLinkedFolder`'s effect cleanup
-unsubscribes at once and **closes the linked project a microtask later**;
-StrictMode's immediate second run with the same project cancels that close
-and skips `opened()` (a ref keeps the mount's project and its pending close).
-Never call `close()` synchronously in that cleanup, never call `opened()` again
-for the same project, and never make `close()` reversible. The app's page was
-never affected (its autosaver arrives through state after the first mount);
-`useLinkedFolder.test.tsx` mounts the hook both ways, with and without
-StrictMode.
+the flush and before the export** and passes it to `adopt(link, exported)`
+(required; `undefined` = nothing stored in this page). `adopt`'s exclusive
+turn **records the link in the index first**, then memory; a failed record
+changes nothing (what was owed stays owed to the old file) and throws to Save
+As…. Then: stored design `=== exported` → `holding = { exported, new link }`,
+so `holds()` makes nothing owed to the new file (a save owed to the old one, a
+waiting throttled write, a failed write) until autosave stores another design;
+stored `!== exported` (stored after the export: the app's own changes after a
+recompute, the agent bridge, an edit after the modal dialog closed; even one
+whose write-back went to the old file or met a change there) → `void
+sync.saved()` inside the turn: one owed write after it, through the throttle.
+Never compare with whatever is stored when `adopt` runs, never take `exported`
+after the dialog, never move memory before the index, and never clear the
+sync's owed state instead (the design would miss the new file). Dev builds:
+the app's page was never hit by StrictMode's double mount (the autosaver, and
+with it the project, exists only after the first mount); `useLinkedFolder`'s
+cleanup closes for good and relies on that, guarded by
+`useLinkedFolder.test.tsx`.
 **Amendment (2026-12-09, the index entry, and a design opened again):**
 **every read-and-put of one design's index entry runs under
 `extrudo:entry:<id>`** (`withEntry` in `project-store.ts`, through the store's

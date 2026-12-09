@@ -91,9 +91,11 @@ export interface LinkedProject {
    * was built from: `Autosaver.lastStored()` taken before the export
    * (`undefined`: autosave had stored nothing yet). While the stored design is
    * still that document, the new file holds it and nothing is owed to it; a
-   * design stored since (an edit while the dialog was open) is owed to it.
+   * design stored since (while Save As… was finishing) is owed to it. The
+   * index is written first: if that fails, nothing here changes, what was
+   * owed to the old file stays owed to it, and the error is thrown.
    */
-  adopt(next: LinkedFile, exported?: ExtrudoDocument): Promise<void>;
+  adopt(next: LinkedFile, exported: ExtrudoDocument | undefined): Promise<void>;
   /**
    * Writes `<project name>.extrudo` into the folder and links the project to
    * it. Refuses a name that is already there (ADR-0065 §3).
@@ -448,6 +450,10 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       // After a write to the old file that is on its way, whose link would
       // otherwise land after this one (amendment of 2026-12-09).
       await sync.exclusive(async () => {
+        // The index first, so the link in memory never runs ahead of it (as
+        // in Load from disk and Overwrite): if the record fails, nothing
+        // below changes, and whatever was owed is still owed to the old file.
+        await ctx.projects.link(id, next);
         link = next;
         // What was said about the old file no longer applies to the new one.
         conflict = undefined;
@@ -459,17 +465,18 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
         // still the stored design, nothing is owed to it (a save owed to the
         // old file, a throttled write waiting), and the first write comes
         // with the next design autosave stores. A design stored since the
-        // export (the user went on while the dialog was open or the write
-        // ran) is not in the new file: owed, as a save during this turn,
-        // one write after it, through the throttle, even when its own
-        // write-back went to the old file or found a change there.
+        // export (while the file was written and hashed, or this waited for
+        // its turn: the app's own changes after a recompute, an edit through
+        // the agent bridge, an edit right after the dialog closed) is not in
+        // the new file: owed, as a save during this turn, one write after it,
+        // through the throttle, even when its own write-back went to the old
+        // file or found a change there.
         const stored = ctx.autosave.lastStored();
         if (exported !== undefined && stored === exported) {
           holding = { doc: exported, link: next };
         } else if (stored !== exported) {
           void sync.saved();
         }
-        await ctx.projects.link(id, next);
       });
     },
     linkNow() {

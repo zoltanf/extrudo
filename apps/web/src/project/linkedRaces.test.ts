@@ -2172,20 +2172,22 @@ describe('after the cap: the new page writes nothing while the overtaken work ru
 const COPY = '/elsewhere/Copy.extrudo';
 
 /**
- * Desktop Save As… as the app runs it (`saveProjectAs`): the dialog writes
- * the bytes to `COPY` through the external disk (main writes them), after
- * `dialog` (the user still at work while it is open). `linked: false` is a
- * page with no linked project (`adopt` absent).
+ * Desktop Save As… as the app runs it (`saveProjectAs`): the dialog, modal,
+ * hands the bytes to main, which writes them to `COPY` (the external disk).
+ * `writing` runs after the dialog closed, while main writes the file: a
+ * design stored then (the app's own change after a recompute, an edit through
+ * the agent bridge, an edit right after the dialog closed) comes after the
+ * export. `project: false` is a page with no linked project (`adopt` absent).
  */
 function saveAs(
   t: Awaited<ReturnType<typeof projectSetup>>,
-  { dialog, project = true }: { dialog?: () => Promise<void>; project?: boolean } = {},
+  { writing, project = true }: { writing?: () => Promise<void>; project?: boolean } = {},
 ) {
   const platform = {
     projects: t.projects,
     files: {
       saveAs: async (blob: Blob) => {
-        await dialog?.();
+        await writing?.();
         const bytes = new Uint8Array(await blob.arrayBuffer());
         const { modified } = await t.external.files.write(COPY, bytes);
         return { path: COPY, modified };
@@ -2207,7 +2209,7 @@ const inCopy = (t: Awaited<ReturnType<typeof projectSetup>>) => {
 };
 
 describe('Save As… with a write owed (ADR-0065, amendment of 2026-12-09: Save As…)', () => {
-  it('1. a throttled write waiting for the old file: the new file is written once, by Save As…, and the old file not again', async () => {
+  it('a throttled write waiting for the old file: the new file is written once, by Save As…, and the old file not again', async () => {
     const t = await projectSetup();
     t.passThrottle();
     await t.edit('a');
@@ -2229,7 +2231,7 @@ describe('Save As… with a write owed (ADR-0065, amendment of 2026-12-09: Save 
     expect(t.texts(0)).not.toContain('Copy.extrudo changed on disk.');
   });
 
-  it('1. a save during a running write to the old file (owed), Save As… while it runs: the old write ends first, its link does not land after the new one, and the new file is written once', async () => {
+  it('a save during a running write to the old file (owed), Save As… while it runs: the old write ends first, its link does not land after the new one, and the new file is written once', async () => {
     const t = await projectSetup();
     t.passThrottle();
     t.folder.holds.write = true;
@@ -2256,7 +2258,7 @@ describe('Save As… with a write owed (ADR-0065, amendment of 2026-12-09: Save 
     expect((await t.projects.get(t.id))?.linked?.file).toBe(COPY);
   });
 
-  it('1. a failed write to the old file: nothing is written after Save As…, the close included', async () => {
+  it('keeps what main does: a failed write to the old file: nothing is written after Save As…, the close included', async () => {
     const t = await projectSetup();
     t.passThrottle();
     t.folder.fails.write = 1;
@@ -2273,16 +2275,16 @@ describe('Save As… with a write owed (ADR-0065, amendment of 2026-12-09: Save 
     expect(t.file()).toBe(old);
   });
 
-  it('2. an edit stored while the dialog is open (written to the old file then) is owed to the new file and reaches it', async () => {
+  it('a design stored while main writes the new file, written to the old file at once, is owed to the new file and reaches it', async () => {
     const t = await projectSetup();
     t.passThrottle();
     await t.edit('a');
     await writesDone(t);
     t.passThrottle();
     await saveAs(t, {
-      dialog: async () => {
-        // The user goes on while the dialog is open: autosave stores it, and
-        // its write-back goes to the old file, still the linked one.
+      writing: async () => {
+        // Stored while the file is written: its write-back goes to the old
+        // file, still the linked one, at once (the throttle is up).
         await t.edit('during');
         await writesDone(t);
       },
@@ -2299,11 +2301,11 @@ describe('Save As… with a write owed (ADR-0065, amendment of 2026-12-09: Save 
     expect(t.texts(0)).toEqual(['Saved Bracket.extrudo to the linked folder.']);
   });
 
-  it('2. an edit stored while the old file found a change on disk, during the dialog, is owed to the new file and reaches it at the close', async () => {
+  it('a design stored while main writes the new file, whose write-back found a change on disk at the old file, is owed to the new file and reaches it at the close', async () => {
     const t = await projectSetup();
     t.passThrottle();
     await saveAs(t, {
-      dialog: async () => {
+      writing: async () => {
         t.folder.files.set('Bracket.extrudo', { bytes: theirs(), modified: 99_999 });
         await t.edit('during');
         await writesDone(t);
@@ -2317,7 +2319,7 @@ describe('Save As… with a write owed (ADR-0065, amendment of 2026-12-09: Save 
     expect(t.onDisk()).toEqual(['fromDisk']);
   });
 
-  it('2. an edit stored while Save As… waits for its turn behind a running write is written to the new file', async () => {
+  it('keeps what main does: an edit stored while Save As… waits for its turn behind a running write is written to the new file', async () => {
     const t = await projectSetup();
     t.passThrottle();
     t.folder.holds.write = true;
@@ -2326,7 +2328,7 @@ describe('Save As… with a write owed (ADR-0065, amendment of 2026-12-09: Save 
     const saving = saveAs(t);
     await vi.waitFor(() => expect(t.external.count(COPY)).toBe(1));
     await settle();
-    // Save As… waits for its turn; the user goes on.
+    // Save As… waits for its turn; a design is stored meanwhile.
     await t.edit('meanwhile');
     t.folder.holds.write = false;
     t.folder.releaseAll();
@@ -2340,7 +2342,7 @@ describe('Save As… with a write owed (ADR-0065, amendment of 2026-12-09: Save 
     expect(t.onDisk()).toEqual(['a']);
   });
 
-  it('3. an edit after Save As… is written to the new file once the throttle is up, not before, and an edit then the close writes it', async () => {
+  it('keeps what main does: an edit after Save As… is written to the new file once the throttle is up, not before, and an edit then the close writes it', async () => {
     const t = await projectSetup();
     t.passThrottle();
     await t.edit('a');
@@ -2363,7 +2365,7 @@ describe('Save As… with a write owed (ADR-0065, amendment of 2026-12-09: Save 
     expect(t.onDisk()).toEqual(['a']);
   });
 
-  it('3. an edit after Save As…, the throttle up, is written at once', async () => {
+  it('keeps what main does: an edit after Save As…, the throttle up, is written at once', async () => {
     const t = await projectSetup();
     t.passThrottle();
     await t.edit('a');
@@ -2376,7 +2378,30 @@ describe('Save As… with a write owed (ADR-0065, amendment of 2026-12-09: Save 
     expect(inCopy(t)).toEqual(['a', 'after']);
   });
 
-  it('5. keeps what main does: Save As… on a design not linked links it, writes the new file once, and the next edit writes it', async () => {
+  it('a link record that fails changes nothing in memory: the owed write goes to the old file, and the error reaches the caller', async () => {
+    const t = await projectSetup();
+    t.passThrottle();
+    await t.edit('a');
+    await writesDone(t);
+    // Saved within the throttle: a write to the old file waits, with a design
+    // the export holds.
+    await t.edit('b');
+    await writesDone(t);
+    expect(t.timers.count()).toBe(1);
+    t.fails.link = 1;
+    await expect(saveAs(t)).rejects.toThrow('The project index is locked.');
+    expect(t.external.count(COPY)).toBe(1);
+    expect(t.project.link()?.file).toBe('Bracket.extrudo');
+    expect((await t.projects.get(t.id))?.linked?.file).toBe('Bracket.extrudo');
+    // The waiting write still goes to the old file, as before Save As….
+    t.timers.fire();
+    await writesDone(t);
+    expect(t.onDisk()).toEqual(['a', 'b']);
+    expect(t.external.count(COPY)).toBe(1);
+    expect(await t.close()).toEqual({ kind: 'skipped' });
+  });
+
+  it('keeps what main does: Save As… on a design not linked links it, writes the new file once, and the next edit writes it', async () => {
     const t = await projectSetup({ linked: false });
     await t.edit('a');
     await writesDone(t);
@@ -2388,7 +2413,7 @@ describe('Save As… with a write owed (ADR-0065, amendment of 2026-12-09: Save 
     expect(t.folder.files.size).toBe(0);
   });
 
-  it('5. keeps what main does: Save As… on a design not linked, then an edit: written to the new file', async () => {
+  it('keeps what main does: Save As… on a design not linked, then an edit: written to the new file', async () => {
     const t = await projectSetup({ linked: false });
     await saveAs(t);
     t.passThrottle();
@@ -2398,7 +2423,7 @@ describe('Save As… with a write owed (ADR-0065, amendment of 2026-12-09: Save 
     expect(inCopy(t)).toEqual(['after']);
   });
 
-  it('5. keeps what main does: Save As… where no linked project is open records the link in the index only', async () => {
+  it('keeps what main does: Save As… where no linked project is open records the link in the index only', async () => {
     const t = await projectSetup({ linked: false });
     await t.edit('a');
     expect(await saveAs(t, { project: false })).toBe('Copy.extrudo');
@@ -2408,7 +2433,22 @@ describe('Save As… with a write owed (ADR-0065, amendment of 2026-12-09: Save 
     expect(inCopy(t)).toEqual(['a']);
   });
 
-  it('5. keeps what main does: a cancelled dialog changes nothing', async () => {
+  it('keeps what main does: a path with no name after its last separator answers an empty name, not a cancel', async () => {
+    const t = await projectSetup();
+    const platform = {
+      projects: t.projects,
+      files: { saveAs: async () => ({ path: '/elsewhere/', modified: 1_000 }) },
+    } as unknown as Platform;
+    expect(
+      await saveProjectAs(platform, t.id, {
+        autosave: t.autosave,
+        name: () => 'Bracket',
+        adopt: (l, exported) => t.project.adopt(l, exported),
+      }),
+    ).toBe('');
+  });
+
+  it('keeps what main does: a cancelled dialog changes nothing', async () => {
     const t = await projectSetup();
     const link = t.project.link();
     const platform = {

@@ -619,8 +619,7 @@ it relies on the load's own save reaching the sync before the load ends
   before this amendment, nothing may be written, and the file keeps the
   design without the restore's change until the next edit.
 - (Save As… while a write to the old file is owed wrote the new file once
-  more: covered by the amendment "Save As… with a write owed, and the linked
-  project in development builds".)
+  more: covered by the amendment "Save As… with a write owed".)
 
 ## Amendment, 2026-12-09: the index entry, and a design opened again
 
@@ -782,60 +781,92 @@ design shut until a reload (only its linked-file work waits with no bound).
   read it, and the new page's writes wait for the load and then find the
   change.
 - (StrictMode closing the linked project a page keeps in development builds:
-  the app's page was not affected, and the hook no longer depends on that;
-  see the amendment "Save As… with a write owed, and the linked project in
-  development builds".)
+  not so, the app's page was never affected; see the amendment "Save As… with
+  a write owed".)
 
-## Amendment, 2026-12-09: Save As… with a write owed, and the linked project in development builds
-
-### Save As… with a write owed
+## Amendment, 2026-12-09: Save As… with a write owed
 
 Desktop Save As… flushes autosave, exports the stored design, writes it to the
 path the user picked and links the design to it (`adopt`). What was owed to
 the old file (a save since the last write, a throttled write waiting) stayed
 owed after the link moved, so the sync wrote the same design to the new file
 a second time: the content was right, but the file the user had just made
-changed its date and a sync client uploaded it twice. And a design stored
-while the dialog was open was written to the old file (still the linked one)
-and then owed to nobody: the new file lacked it until the next edit. The tests
-in `apps/web/src/project/linkedRaces.test.ts` (section "Save As… with a write
-owed") fail on the code before this amendment, except those titled "keeps what
-main does".
+changed its date and a sync client uploaded it twice. The save dialog is modal
+to its window, but a design can still be stored between the export and the
+link change: the app's own change after a recompute (`followBodyNames`,
+`openGroupAtMarker`), an edit through the desktop's agent bridge, or an edit
+right after the dialog closed while main writes the file, the bytes are
+hashed, or `adopt` waits for its turn. Such a save reached the new file when
+the old file's write was throttled or owed during a running turn, and missed
+it when its write-back had gone to the old file at once or met "changed on
+disk" there: the new file lacked it until the next edit.
+
+Tests: section "Save As… with a write owed" in
+`apps/web/src/project/linkedRaces.test.ts`, which runs the real
+`saveProjectAs`. With the code before this amendment (`saveProjectAs` ported
+to it), five fail: a throttled write waiting; a save owed during a running
+write to the old file; a design stored while main writes the new file, its
+write-back gone to the old file at once; the same with "changed on disk" at
+the old file; a link record that fails. The tests titled "keeps what main
+does" pass on it too: a failed write to the old file (it was already
+forgotten), a design stored while `adopt` waits for its turn (the owed save
+went to the new link), an edit after Save As… (throttle and close), a design
+not linked, no linked project, a path with an empty name, a cancelled dialog.
 
 **Decision.**
 
 - **The new file holds the design Save As… exported.** Save As… runs in
-  `saveProjectAs` (`actions.ts`; `ProjectPage` only says the outcome), which
-  takes `Autosaver.lastStored()` after the flush and before the export, and
-  hands it to `adopt(link, exported)`. In `adopt`'s exclusive turn, when the
-  stored design is still that document, the linked project keeps it with the
-  new link (`holding`, the slot Load from disk fills), and `holds()` answers
-  for it as for a load: nothing is owed (a save owed to the old file, a
-  throttled write waiting, a failed write; a throttled write that fires
-  writes nothing), until autosave stores another design. The debt ends by
-  identity, so it comes back with the next design stored, whatever the
-  throttle and the close then do, as for any save.
+  `saveProjectAs` (`actions.ts`; `ProjectPage` only says the outcome, also
+  for an empty file name, as before), which takes `Autosaver.lastStored()`
+  after the flush and before the export, and hands it to `adopt(link,
+  exported)` (required, `undefined` when autosave has stored nothing in this
+  page). In `adopt`'s exclusive turn, when the stored design is still that
+  document, the linked project keeps it with the new link (`holding`, the
+  slot Load from disk fills), and `holds()` answers for it as for a load:
+  nothing is owed (a save owed to the old file, a throttled write waiting, a
+  failed write; a throttled write that fires writes nothing), until autosave
+  stores another design. The debt ends by identity, so it comes back with the
+  next design stored, whatever the throttle and the close then do, as for any
+  save.
 - **A design stored since the export is owed to the new file.** When the
-  stored design in `adopt`'s turn is not the exported one (an edit stored
-  while the dialog was open, while the write ran, or while `adopt` waited for
-  a running write), it counts as a save during that turn: one write after it,
-  through the throttle, to the new file. Also when that design's own
-  write-back already went to the old file, or found a change on disk there.
-  Comparing with whatever is stored when `adopt` runs would leave such an
-  edit out of the new file.
-- `exported` is `undefined` when autosave has stored nothing in this page
-  (nothing to owe then, apart from a failed `link(file)`, which `adopt`
-  forgets as before). A save that lands during the export (its delay passed
-  just then) makes the comparison owe one write the new file may already
-  have: never one too few.
+  stored design in `adopt`'s turn is not the exported one, it counts as a
+  save during that turn: one write after it, through the throttle, to the new
+  file, also when that design's own write-back went to the old file or found
+  a change on disk there. Comparing with whatever is stored when `adopt` runs
+  would leave it out of the new file.
+- **`adopt` records the link in the index first**, then changes memory (the
+  link, what was said about the old file, a failed write forgotten, `holding`
+  or the owed save), as Load from disk and Overwrite do. If the record fails,
+  nothing in memory changes, what was owed is still owed to the old file,
+  and the error reaches Save As…, which says it (no "Saved"). Before, memory
+  moved first; with `holding` that would have dropped the owed write that
+  used to repair the index.
+- With `exported` undefined there is nothing to owe (apart from a failed
+  `link(file)`, which `adopt` forgets as before). A save that lands during
+  the export (its delay passed just then) makes the comparison owe one write
+  the new file may already have: never one too few.
 - Unchanged: a write to the old file running when `adopt` comes ends first,
   and its link lands before the new one; a design with no linked project
   records the link in the index only (`ProjectStore.link`); a design that was
   not linked is linked by `adopt` as before; Load from disk's `holds`.
 
 **Rejected.** Clearing what the sync owes (`dirty`, the waiting write,
-`failed`) in `adopt`: an edit stored after the export would not reach the new
-file (the same reason the Load from disk amendment rejected it).
+`failed`) in `adopt`: a design stored after the export would not reach the
+new file (the same reason the Load from disk amendment rejected it).
+
+**Development builds (a correction).** The previous amendment said that in
+development builds React's StrictMode runs `useLinkedFolder`'s cleanup on the
+memoized linked project, so the page keeps a closed project. The app's page
+was never affected: `ProjectEditor` makes its autosaver in an effect and keeps
+it in state (`useAutosave`, since P0-08), so the hook's first mount, the one
+StrictMode doubles, has no autosaver and no linked project; the project is
+made on the next render, an update, which StrictMode does not double. The hook
+closes its project in its cleanup, for good, and relies on that (a comment
+there says so). `apps/web/src/project/useLinkedFolder.test.tsx` mounts the
+hook as the page composes it, once and the StrictMode way, and guards it: the
+project is open, saves reach the file, the open check runs once, the real
+unmount writes the close write once and leaves nothing in the closing
+registry. Given an autosaver at its first mount, the StrictMode cases fail.
 
 **Not covered.**
 
@@ -846,44 +877,3 @@ file (the same reason the Load from disk amendment rejected it).
   stores no design and writes nothing: Save As…'s flush takes a pending one
   before the export, and a later one is kept in the browser and reaches the
   file with the next write.
-
-### The linked project in development builds
-
-The previous amendment said that in development builds React's StrictMode
-runs `useLinkedFolder`'s cleanup on the memoized linked project, so the page
-keeps a closed project, whose saves, conflict buttons and close write do
-nothing. For the hook on its own that is true: given an autosaver at its first
-mount, StrictMode's extra cleanup and effect run (on a first mount only)
-closed the project and the page went on with it. The tests in
-`apps/web/src/project/useLinkedFolder.test.tsx` (the cases "mounted
-StrictMode, the autosaver at the first mount") fail on the code before this
-amendment. The app's page was not affected, and never was: `ProjectEditor`
-makes its autosaver in an effect and keeps it in state (`useAutosave`, since
-P0-08), so the hook's first mount, the one StrictMode doubles, has no
-autosaver and no linked project; the project is made on the next render, an
-update, which StrictMode does not double (the cases "as the page composes it"
-pass on the code before this amendment too). So no dev build lost a write.
-
-**Decision.** The close belongs to a mount that has ended, so the hook is
-right whatever its caller does. The cleanup unsubscribes at once and closes
-the project a microtask later; StrictMode's second run of the effect comes at
-once, in the same commit, with the same project, and takes that close back,
-and does not run the open check again. A real unmount, or a new project, has
-no such run after it, and the close goes ahead. `close()` is unchanged and
-final: after it, saves are inert. The double mount registers no closing work
-(`linkedClosing`) and makes no second check, toast or write. The close reads
-autosave's status a microtask later than before: by then `closeAutosaver`'s
-flush has started its save ("saving"), so a design that was not saved still
-counts as unsaved, and a saved one as saved.
-
-**Rejected.** Making the project inside the effect that closes it (state, not
-`useMemo`), as `useAutosave` does: with an autosaver at the first mount, the
-first project would run its open check and its close (its check can toast
-after the close, its close registers work the second project's link read waits
-for), so the double mount would still check twice and wait. Removing
-`<StrictMode>`, or making `close()` reversible.
-
-**Not covered.** Fast Refresh (a source edit in a dev server) runs every
-effect again and makes a new project: the replaced project is closed as on a
-real unmount, and the new one checks the file again.
-
