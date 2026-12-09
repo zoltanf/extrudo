@@ -313,8 +313,8 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       // file's, nothing is owed to it until autosave stores another design
       // (the saves of the design as it was and the load's own store are owed
       // nothing). When it is not (the restore never lowers the annotation
-      // counter, and it normalizes groups), the load's own save stays owed,
-      // so the file gets the design.
+      // counter, normalizes groups and takes no blank name), the load's own
+      // save stays owed, so the file gets the design.
       if (same) loaded = { doc, link: next };
     } catch (error) {
       // Loaded and stored, but still linked as before: the next write finds

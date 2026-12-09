@@ -1653,15 +1653,21 @@ timeout); `ProjectStore.save` and `writeThumbnail` can put an old link back in
 the index.
 **Amendment (2026-12-09, Load from disk takes the file's design and leaves the
 file as read):** Load from disk takes the file's **name** too (`restoreDocument`
-dispatches `restoreVersion` with `name: true`, one undo step; the "Before
-restoring" version check compares the name there only); the versions panel's
-restore keeps the name. After a successful load nothing is owed until autosave
+dispatches `restoreVersion` with `name: true`, one undo step, trimmed as a
+rename stores it, a blank one not taken); the versions panel's restore keeps
+the name. **A restore keeps a "Before restoring" version unless
+`sameDesign(newest version, design)`** (`versions.ts`: everything but `id` and
+`meta`, the name only for Load from disk); never go back to comparing a list of
+fields (it missed sheets, annotations, components, joints, configurations,
+groups, render, attachments). After a successful load nothing is owed until autosave
 stores another design. `LinkedProject.loaded` = the restored document and the
 recorded link, set only after the link record succeeded **and only when
 `sameDesign(restored, archive doc)`** (everything but `id` and `meta`, keys
 sorted; the restore never lowers the annotation counter and normalizes groups,
-so they can differ: then the load's own save stays owed, one write, and the
-other computer's next load converges). Never compare `meta` (`appVersion` is
+so they can differ: then the load's own save stays owed, one write; it settles
+because the counter only goes up: a load whose counter isn't higher writes
+nothing). `sameDesign` is called outside the load's "Couldn't load" try; a throw
+counts as different. Never compare `meta` (`appVersion` is
 set on save: different app versions would write on every load).
 `LinkContext.holds()` = the link is still that one and `Autosaver.lastStored()`
 (the document its last successful save stored) is still that document. While it

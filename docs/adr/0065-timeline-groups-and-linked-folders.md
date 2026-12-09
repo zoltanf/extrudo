@@ -523,14 +523,25 @@ those titled "keeps what main does".
 - **Load from disk takes the file's name too.** It means "take the file's
   version", so `restoreDocument` (only Load from disk uses it) dispatches
   `restoreVersion` with `name: true`: the name comes back in the same undo
-  step as the rest. The version kept first ("Before restoring <file>") is
-  the design as it was, its name included; the check that skips it when the
-  newest version already holds the design compares the name too, here only.
-  A version restored from the versions panel keeps the name, as before.
-  Nothing else hangs on a linked design's name: the file it writes is the
-  link's (`link.file`, fixed when the link was made), Save to Linked Folder
-  derives a file name only for a design not linked yet, an external file is
-  found by its path, and the home screen shows the name from the index.
+  step as the rest, trimmed as a rename stores it; a name with nothing in it
+  is not taken (the design keeps its own, and `sameDesign` then finds a
+  difference). The version kept first ("Before restoring <file>") is the
+  design as it was, its name included. A version restored from the versions
+  panel keeps the name, as before. Nothing else hangs on a linked design's
+  name: the file it writes is the link's (`link.file`, fixed when the link
+  was made), Save to Linked Folder derives a file name only for a design not
+  linked yet, an external file is found by its path, and the home screen
+  shows the name from the index. The names Export Project and the model
+  exports suggest come from the design's name, as after any rename.
+- **A restore keeps a version unless the newest one is the whole design.**
+  The check that skips the "Before restoring" version used to compare six
+  fields (settings, parameters, features, marker, bodies, views), so work
+  that was only in drawing sheets, annotations, components, joints,
+  configurations, groups, render settings or attachments survived only in
+  the undo history. It now compares with `sameDesign` (moved to
+  `versions.ts`): everything the restore replaces, the name only for Load
+  from disk. This holds for the versions panel too. "Save version" never
+  skipped anything and is unchanged.
 - **After a Load from disk the file is what the user chose**, and the link
   (the file as read: its time and hash) says so. `LinkedProject` keeps the
   document the restore put in and the link the load recorded (`loaded`), set
@@ -538,22 +549,32 @@ those titled "keeps what main does".
   file's (`sameDesign`): equal to the archive's document in everything a
   document carries apart from its ID and `meta`, compared with keys sorted
   and an absent key the same as an undefined one. It is not when the restore
-  changed something: it never lowers the annotation counter, and it
-  normalizes groups. Then the load's own save stays owed, as before this
-  amendment, and the file gets the restored design; the next Load from disk
-  on the other computer finds the two equal, so it converges.
+  changed something: it never lowers the annotation counter, it normalizes
+  groups, and it takes no blank name. Then the load's own save stays owed, as before this
+  amendment, and the file gets the restored design. It settles because the
+  counter only goes up and a normalized design stays normalized: a load
+  whose counter is not higher than the file's writes nothing, so two
+  computers stop after at most one write each.
   `LinkContext.holds()` is true while the link is still that link and
   `Autosaver.lastStored()` (the document the autosaver's last successful save
   stored) is still that document. A document is replaced on every change, so
   a change is another document once autosave stores it.
 - **What may differ between the browser and the file after a quiet load:**
-  the document's ID (each browser's project has its own; the restore keeps
-  it), `meta` (`created`, `modified` and `appVersion`, which storage sets
-  when it saves: the dates and the app that saved last), and the versions in
-  the archive (this browser's, not the document). None of these is the
-  design. Writing them is exactly what made two computers on one file write
-  in turn; with different app versions, comparing `appVersion` would make
-  every load write.
+  - the document's ID (each browser's project has its own; the restore keeps
+    it), `meta` (`created`, `modified` and `appVersion`, which storage sets
+    when it saves: the dates and the app that saved last), and the archive's
+    versions and thumbnail (this browser has its own). None of these is the
+    design. Writing them is exactly what made two computers on one file
+    write in turn; with different app versions, comparing `appVersion` would
+    make every load write.
+  - an older file's format version: the file stays in its old format, the
+    browser holds the migrated design (`sameDesign` compares the migrated
+    document, so this is no difference).
+  - keys and items the lenient read leaves out of a file from a newer
+    Extrudo (ADR-0050): they are design, they stay in the file and are
+    missing in the browser, and nothing is owed for them; the next write
+    (after an edit) writes the file without them, as before this
+    amendment.
 - **While `holds()`, nothing is owed.** A save arms nothing and drops a
   throttled write still waiting (`quiet`); a write (a throttled one, a
   close's, one owed by a save during the load or by a failed attempt before
