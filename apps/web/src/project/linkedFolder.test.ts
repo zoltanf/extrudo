@@ -77,7 +77,11 @@ async function setup(folder = fakeFolder()) {
     folders: folder.folders,
     projects,
     store,
-    autosave: { flush: async () => {}, getState: savedState },
+    autosave: {
+      flush: async () => {},
+      getState: savedState,
+      store: async () => void (await projects.save(store.getState().doc)),
+    },
     notify: (tone, text, options) => notifications.push({ tone, text, options }),
     restore: async (doc, label) => {
       restored.push({ doc, label });
@@ -368,7 +372,11 @@ describe('an external-linked project (P6-01 slice 2, finding 3)', () => {
       externalFiles,
       projects,
       store,
-      autosave: { flush: async () => {}, getState: savedState },
+      autosave: {
+        flush: async () => {},
+        getState: savedState,
+        store: async () => void (await projects.save(store.getState().doc)),
+      },
       notify: (tone, text, options) => notifications.push({ tone, text, options }),
       restore: async (doc, label) => {
         restored.push({ doc, label });

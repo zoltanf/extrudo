@@ -9,7 +9,7 @@
  * A save writes the archive (`ProjectStore.archiveBytes`, exactly what an
  * export downloads) into the file, at most once every {@link
  * LINK_THROTTLE_MS} and with the throttle trailing, and once more when the
- * project closes. Before writing, the file's own `lastModified` is compared
+ * project closes if the file is owed anything. Before writing, the file's own `lastModified` is compared
  * with the one recorded in the project index: someone else changed the file,
  * so nothing is written. A time that moved over the same bytes is not a
  * change: a sync client (most likely Google Drive's G: drive) can touch the
@@ -25,9 +25,11 @@
  * when it ends, through the throttle. The throttle counts from the last write
  * attempt, whatever its outcome (written, refused for a change on disk,
  * failed): no write follows a conflict or an error at once, and the first
- * save after a quiet time writes at once. A close writes once more only if
- * something is owed, after whatever runs. Every write looks at the file
- * first, against the link as it is when the write starts.
+ * save after a quiet time writes at once. Owed: a save the file doesn't have
+ * yet, a throttled write waiting, or a write attempt that failed (it is not
+ * tried again by itself; the next save or the close tries it). A close writes
+ * once more only if something is owed, after whatever runs. Every write looks
+ * at the file first, against the link as it is when the write starts.
  */
 import { FILE_EXTENSION } from '@extrudo/core';
 import { type LinkedFile, sha256HexAsync } from '@extrudo/storage';
@@ -109,9 +111,11 @@ export interface LinkSync {
    * whatever runs and whatever the throttle says, and resolves when that is
    * done; otherwise resolves, skipped, when what runs has ended. Owed means a
    * save came after the last write built its archive, or a throttled write
-   * still waits, or `unsaved`: the caller stored something no save reported
-   * (autosave's last save, which comes after the app stopped listening). After
-   * it, saves do nothing and no timer is armed.
+   * still waits, or the last write attempt failed (an error, not a conflict),
+   * or `unsaved`: the caller stored something no save reported (autosave's
+   * last save, which comes after the app stopped listening). A throttled
+   * write still waiting is cancelled when this is called; after it, saves do
+   * nothing and no timer is armed.
    */
   flush(unsaved?: boolean): Promise<LinkOutcome>;
   /** One write now, owed or not, after whatever runs (Overwrite). */
@@ -132,11 +136,6 @@ export interface LinkSync {
    * `skipped`; reports nothing.
    */
   check(): Promise<LinkOutcome>;
-  /**
-   * Whether a write is owed (a save since the last write built its archive, a
-   * throttled write waiting) or queued for its turn (a close's, Overwrite's).
-   */
-  readonly pending: () => boolean;
   /**
    * Runs `fn` when nothing else of this sync runs, and holds every write
    * until it is done, so a link change `fn` makes (the link of Save As…'s new
@@ -175,12 +174,18 @@ export function createLinkSync(ctx: LinkContext): LinkSync {
   let must = false;
   /** The project closed: no more saves, no timers. */
   let closed = false;
+  /**
+   * The last write attempt ended in an error (the write, the look at the
+   * file, the folder's permission): the file may lack the last edits. Not
+   * retried by itself; a conflict is not this (the next open's check says it).
+   */
+  let failed = false;
 
   /**
    * Something the file doesn't have yet: a save since the last write built its
-   * archive, or a throttled write still waiting.
+   * archive, a throttled write still waiting, or a write attempt that failed.
    */
-  const owed = () => dirty || waiting !== undefined;
+  const owed = () => dirty || waiting !== undefined || failed;
 
   const cancelWaiting = () => {
     if (waiting !== undefined) {
@@ -250,7 +255,10 @@ export function createLinkSync(ctx: LinkContext): LinkSync {
   /** One write attempt, in its turn: it reports, and the throttle counts from its end. */
   const attempt = async (run: () => Promise<LinkOutcome>): Promise<LinkOutcome> => {
     const outcome = await run();
-    if (outcome.kind !== 'skipped') lastAttempt = now();
+    if (outcome.kind !== 'skipped') {
+      lastAttempt = now();
+      failed = outcome.kind === 'error';
+    }
     ctx.report?.(outcome);
     return outcome;
   };
@@ -320,7 +328,6 @@ export function createLinkSync(ctx: LinkContext): LinkSync {
         const link = ctx.link();
         return (link && (await blocked(link))) ?? { kind: 'skipped' };
       }),
-    pending: () => owed() || queued !== undefined,
     exclusive: turn,
   };
 }

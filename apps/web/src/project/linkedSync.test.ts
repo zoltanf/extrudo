@@ -132,7 +132,7 @@ describe('linkedSync (P4-09, ADR-0065 §3)', () => {
       modified: 900,
       sha256: sha256Hex(new Uint8Array([1])),
     });
-    expect(t.sync.pending()).toBe(false);
+    expect(t.waiting()).toEqual([]);
   });
 
   it('writes at most once every 10 s, and the trailing write holds the newest state', async () => {
@@ -146,7 +146,7 @@ describe('linkedSync (P4-09, ADR-0065 §3)', () => {
       expect(await t.sync.saved()).toEqual({ kind: 'skipped' });
     }
     expect(t.writes).toHaveLength(1);
-    expect(t.sync.pending()).toBe(true);
+    expect(t.waiting()).toHaveLength(1);
     // The archive is built when the write happens, not when a save is noticed.
     expect(t.archives).toHaveLength(1);
     // Only one trailing write is waiting, for when the throttle is up: the
@@ -162,7 +162,7 @@ describe('linkedSync (P4-09, ADR-0065 §3)', () => {
     expect(t.writes).toHaveLength(2);
     expect(t.writes[1]?.bytes).toEqual(new Uint8Array([5]));
     expect(t.archives).toHaveLength(2);
-    expect(t.sync.pending()).toBe(false);
+    expect(t.waiting()).toEqual([]);
   });
 
   it('a save after the throttle is up writes at once', async () => {
