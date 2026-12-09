@@ -1752,9 +1752,9 @@ included (`sayLeftOut`, guarded by `overtaken()` only); never after
 Overwrite; never `'copy'` there. **`holding` is set when
 `sameDesign` or `archive.dropped` is not empty**: for a file whose read left
 keys out the load's own save is never owed (it would write the file at once
-without them); with nothing left out `sameDesign` decides as before. The
-brief's condition that such a file not count as holding is deliberately not
-met. The first write after an edit leaves the keys out; nothing keeps them.
+without them); with nothing left out `sameDesign` decides as before. Never
+make such a file count as not held because the stored design lacks its
+keys. The first write after an edit leaves the keys out; nothing keeps them.
 **`saveVersion` stores through `Autosaver.storeWith`** (after a save on its
 way; records the document it stored as `lastStored()` unless an autosave
 save **succeeded** meanwhile (count successes, never starts: a failed save

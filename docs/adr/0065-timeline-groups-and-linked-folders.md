@@ -951,9 +951,9 @@ before this amendment, the others keep what it does.
   keys, so the file counts as holding the stored design and nothing is
   written until autosave stores another design (an edit, or the app's own
   change). The file keeps the keys until then.
-- **The brief's condition that such a file must not count as holding the
-  stored design is deliberately not met** (decided by the owner): if it did
-  not, the load's own save would be owed, and the design without the keys
+- **Rejected: such a file not counting as holding the stored design** (the
+  stored design does lack the keys the file has). If it did not count, the
+  load's own save would be owed, and the design without the keys
   would be written over the file right after the load, with no edit, before
   the user could read the notice and update Extrudo. Guarded by the test "3.
   keeps what main does: a file whose read left keys out takes no write the
