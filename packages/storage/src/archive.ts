@@ -238,20 +238,26 @@ function readAttachments(entries: Record<string, Uint8Array>): {
  * types come with P4-06 and need their own wording).
  */
 export function attachmentNotices(archive: Archive): string[] {
-  const notices: string[] = [];
+  return [damagedNotice(archive), missingFontsNotice(missingAttachments(archive))].filter(
+    (notice): notice is string => notice !== undefined,
+  );
+}
+
+/** That the archive's damaged files were left out, or undefined when none was. */
+export function damagedNotice(archive: Archive): string | undefined {
   const damaged = archive.damagedAttachments.length;
-  if (damaged > 0) {
-    notices.push(
-      `${damaged} ${damaged === 1 ? 'file' : 'files'} in this Extrudo file ${damaged === 1 ? 'is' : 'are'} damaged (its content doesn't match its name) and ${damaged === 1 ? 'was' : 'were'} left out.`,
-    );
-  }
-  const missing = missingAttachments(archive);
-  if (missing > 0) {
-    notices.push(
-      `${missing} ${missing === 1 ? 'font is' : 'fonts are'} missing from the file; ${missing === 1 ? 'its' : 'their'} texts show without letters.`,
-    );
-  }
-  return notices;
+  if (damaged === 0) return undefined;
+  return `${damaged} ${damaged === 1 ? 'file' : 'files'} in this Extrudo file ${damaged === 1 ? 'is' : 'are'} damaged (its content doesn't match its name) and ${damaged === 1 ? 'was' : 'were'} left out.`;
+}
+
+/**
+ * That `missing` fonts the design names are missing, or undefined for none.
+ * A caller that takes only part of an archive (Load from disk takes its
+ * document, into a project that may hold fonts already) counts its own.
+ */
+export function missingFontsNotice(missing: number): string | undefined {
+  if (missing === 0) return undefined;
+  return `${missing} ${missing === 1 ? 'font is' : 'fonts are'} missing from the file; ${missing === 1 ? 'its' : 'their'} texts show without letters.`;
 }
 
 /** How many distinct files the documents name that the archive doesn't carry. */

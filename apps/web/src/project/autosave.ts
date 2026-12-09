@@ -43,6 +43,28 @@ export interface Autosaver extends StoreApi<AutosaveState> {
    * disk, ADR-0065 amendment of 2026-12-09).
    */
   lastStored(): ExtrudoDocument | undefined;
+  /**
+   * Stores the design as it is now through `save` ("Save version", whose
+   * store writes the design too), after a save of this autosaver on its way,
+   * and once `save` resolves records that document as `lastStored()`, unless
+   * a save of this autosaver succeeded meanwhile: then its later document
+   * stays recorded. Which of the two landed last is not known, so storage may
+   * hold the version's older document then; that side is safe, because the
+   * recorded document is newer than any a linked file is held to, so the file
+   * is owed a write (of what storage holds), never skipped wrongly. A save of this
+   * autosaver that failed meanwhile stored nothing and changes nothing. The
+   * status is left as it is: a failed autosave stays in error and is tried
+   * again. Not a save of this autosaver: `flush`, `closeAutosaver` and
+   * `allSaved` don't wait for it. Throws what `save` throws (ADR-0065,
+   * amendment of 2026-12-09: what reading the file left out).
+   */
+  storeWith<T>(save: (doc: ExtrudoDocument) => Promise<T>): Promise<T>;
+  /**
+   * Resolves once every `storeWith` running now has settled: a linked
+   * project's close waits for it, so a version stored while the page closed
+   * is `lastStored()` before the close decides whether the file is owed it.
+   */
+  storesSettled(): Promise<void>;
   retry(): Promise<void>;
   dispose(): void;
 }
@@ -82,6 +104,10 @@ export function createAutosaver(options: AutosaveOptions): Autosaver {
   let dirty = false;
   let disposed = false;
   let stored: ExtrudoDocument | undefined;
+  /** How many of its own saves have succeeded: `storeWith` records only with none meanwhile. */
+  let succeeded = 0;
+  /** The `storeWith` calls running. */
+  const onBehalf = new Set<Promise<unknown>>();
 
   const schedule = () => {
     clearTimeout(timer);
@@ -100,6 +126,7 @@ export function createAutosaver(options: AutosaveOptions): Autosaver {
         const doc = store.getState().doc;
         const summary = await projects.save(doc);
         stored = doc;
+        succeeded++;
         // A closed design takes no thumbnail. Its viewport is unmounted and
         // has cleared its snapshot by then; this is a safety net.
         if (!disposed) thumbnails.request(summary.id);
@@ -146,6 +173,24 @@ export function createAutosaver(options: AutosaveOptions): Autosaver {
       if (status === 'error') throw new Error(error ?? 'The design could not be saved.');
     },
     lastStored: () => stored,
+    async storeWith<T>(fn: (doc: ExtrudoDocument) => Promise<T>): Promise<T> {
+      const task = (async () => {
+        while (running) await running;
+        // No await from here to the call: it stores the design as it is now.
+        const doc = store.getState().doc;
+        const before = succeeded;
+        const result = await fn(doc);
+        if (succeeded === before) stored = doc;
+        return result;
+      })();
+      onBehalf.add(task);
+      const done = () => void onBehalf.delete(task);
+      task.then(done, done);
+      return task;
+    },
+    async storesSettled() {
+      await Promise.allSettled([...onBehalf]);
+    },
     retry: () => save(),
     dispose() {
       disposed = true;

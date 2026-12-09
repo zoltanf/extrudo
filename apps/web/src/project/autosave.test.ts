@@ -294,3 +294,65 @@ describe('automaticThumbnail', () => {
     expect(await automaticThumbnail(undefined, 0)).toBeNull();
   });
 });
+
+describe('storeWith: a store made on its behalf (ADR-0065, amendment of 2026-12-09: what reading the file left out)', () => {
+  it('records the document the store wrote, and leaves the status as it is', async () => {
+    const projects = memoryProjectStore();
+    const { store, autosaver, rename } = await setup(projects);
+    const save = vi.spyOn(projects, 'save').mockRejectedValue(new Error('full'));
+    rename('Plate');
+    await autosaver.flush();
+    expect(autosaver.getState().status).toBe('error');
+    save.mockRestore();
+    const doc = store.getState().doc;
+    expect(await autosaver.storeWith(async (d) => (await projects.save(d)).name)).toBe('Plate');
+    expect(autosaver.lastStored()).toBe(doc);
+    expect(autosaver.getState().status).toBe('error');
+  });
+
+  it('a store that throws records nothing', async () => {
+    const { autosaver, rename } = await setup();
+    rename('Plate');
+    await autosaver.flush();
+    const before = autosaver.lastStored();
+    rename('Other');
+    await expect(
+      autosaver.storeWith(async () => {
+        throw new Error('The version could not be kept.');
+      }),
+    ).rejects.toThrow('The version could not be kept.');
+    expect(autosaver.lastStored()).toBe(before);
+  });
+
+  it('a save of its own that fails meanwhile stored nothing: the store is recorded', async () => {
+    const projects = memoryProjectStore();
+    const { store, autosaver, rename } = await setup(projects);
+    rename('Plate');
+    const doc = store.getState().doc;
+    const save = vi.spyOn(projects, 'save');
+    await autosaver.storeWith(async (d) => {
+      save.mockRejectedValueOnce(new Error('full'));
+      await autosaver.flush();
+      expect(autosaver.getState().status).toBe('error');
+      await projects.save(d);
+    });
+    expect(autosaver.lastStored()).toBe(doc);
+  });
+
+  // Storage may then hold the store's older document while `lastStored()` is
+  // autosave's later one (which write landed last is not known). That side is
+  // safe: the later document is no document a linked file is held to, so the
+  // file is owed a write of what storage holds, never skipped wrongly.
+  it('a save of its own that succeeds meanwhile keeps its document recorded', async () => {
+    const projects = memoryProjectStore();
+    const { store, autosaver, rename } = await setup(projects);
+    await autosaver.storeWith(async (d) => {
+      // An edit autosave saves while the store runs.
+      rename('Later');
+      await autosaver.flush();
+      await projects.save(d);
+    });
+    expect(autosaver.lastStored()).toBe(store.getState().doc);
+    expect(store.getState().doc.name).toBe('Later');
+  });
+});

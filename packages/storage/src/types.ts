@@ -166,9 +166,10 @@ export interface ProjectStore {
   /**
    * Adds a project from an `.extrudo` file. If a project with the same ID
    * exists, the import becomes a copy with a new ID. Throws `ArchiveError`
-   * or core's `DocumentLoadError` for files it can't read; `onNotice` as for `load`.
+   * or core's `DocumentLoadError` for files it can't read; `onNotice` as for
+   * `load`, worded by `saving`.
    */
-  importFile(file: Blob, options?: LoadOptions): Promise<ProjectSummary>;
+  importFile(file: Blob, options?: ImportOptions): Promise<ProjectSummary>;
 }
 
 /** `projects/<id>/model-cache.json` (ADR-0078). */
@@ -181,6 +182,17 @@ export interface ModelCache {
 export interface LoadOptions {
   /** Called with a message for the user when the file needed leniency (P3-13). */
   onNotice?: (message: string) => void;
+}
+
+export interface ImportOptions extends LoadOptions {
+  /**
+   * What saving does to the file read (core's `loadNotice`): `'copy'` (the
+   * default) when the design is a copy and the file stays as it is (Import…);
+   * `'drops'` when the caller links the design to that very file, so its next
+   * write-back goes over it (ADR-0065, amendment of 2026-12-09: what reading
+   * the file left out).
+   */
+  saving?: 'drops' | 'copy';
 }
 
 export class ProjectNotFoundError extends Error {

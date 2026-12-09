@@ -32,6 +32,7 @@ import {
   importProject,
   isFcstd,
   loadProject,
+  NOTICE_LIFETIME_MS,
   saveProjectAs,
   takeOpenNotices,
 } from './actions';
@@ -46,9 +47,6 @@ import { settledForOpen } from './linkedClosing';
 import { useLinkedFolder } from './useLinkedFolder';
 import { useModelCache } from './useModelCache';
 import { useRecompute } from './useRecompute';
-
-/** How long a notice about the opened file stays (it is long, and it is in the history after). */
-const NOTICE_LIFETIME_MS = 20_000;
 
 type Loaded =
   | { kind: 'loading' }

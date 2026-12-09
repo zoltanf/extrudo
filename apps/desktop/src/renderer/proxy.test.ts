@@ -170,6 +170,16 @@ describe('the store proxy (ADR-0075 §3)', () => {
     expect(calls[0]?.args[0]).toEqual(new Uint8Array([7, 8, 9]));
   });
 
+  it("sends importFile's wording only when the caller asks for one (ADR-0065, amendment of 2026-12-09)", async () => {
+    const { api, calls } = fakeApi({ importFile: { value: { id }, notices: [] } });
+    const store = createStoreProxy(api);
+    await store.importFile(new Blob([new Uint8Array([1])]));
+    await store.importFile(new Blob([new Uint8Array([1])]), { saving: 'drops' });
+    await store.importFile(new Blob([new Uint8Array([1])]), { saving: 'copy' });
+    expect(calls.map((c) => c.args.length)).toEqual([1, 2, 1]);
+    expect(calls[1]?.args[1]).toBe('drops');
+  });
+
   it('rebuilds an error the main process serialised', async () => {
     const notFound = createStoreProxy(
       fakeApi({

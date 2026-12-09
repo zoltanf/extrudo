@@ -11,17 +11,24 @@
  * `linkedSync`'s (pure, tested); this is the part that knows about documents,
  * the project index and toasts.
  */
-import type { DocumentStore, ExtrudoDocument } from '@extrudo/core';
+import {
+  attachmentHashes,
+  type DocumentStore,
+  type ExtrudoDocument,
+  loadNotice,
+} from '@extrudo/core';
 import {
   assertAttachmentBudget,
+  damagedNotice,
   type LinkedFile,
+  missingFontsNotice,
   type ProjectStore,
   readArchive,
   sha256HexAsync,
 } from '@extrudo/storage';
 import type { ToastOptions } from '../design-system';
 import type { ExternalFiles, FolderLink, LinkedFolders } from '../platform';
-import { describeError } from './actions';
+import { describeError, NOTICE_LIFETIME_MS } from './actions';
 import type { Autosaver } from './autosave';
 import { closingLinked, linkedEnded } from './linkedClosing';
 import {
@@ -50,7 +57,7 @@ export interface LinkedContext {
    * The browser's own save, flushed before the file is written so the two
    * agree; Load from disk stores the loaded design through it (`store`).
    */
-  autosave: Pick<Autosaver, 'flush' | 'getState' | 'store' | 'lastStored'>;
+  autosave: Pick<Autosaver, 'flush' | 'getState' | 'store' | 'lastStored' | 'storesSettled'>;
   /** The link in the project index, as the app read it while opening. */
   link?: LinkedFile;
   /** Says something to the user. */
@@ -134,8 +141,9 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
   let closed = false;
   /**
    * A document the linked file holds and the link that says so: the design
-   * Load from disk put in and the link it recorded, kept only when that
-   * design is the file's (`sameDesign`), or the document Save As… exported
+   * Load from disk put in and the link it recorded, kept when that design is
+   * the file's (`sameDesign`) or when the read left keys out (the load's own
+   * save would take them from the file), or the document Save As… exported
    * and the link to its new file (`adopt`). While the stored design
    * (autosave's last save) and the link are both still these, the file holds
    * the stored design, and nothing is owed to it (`LinkContext.holds`). A
@@ -226,6 +234,9 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
     // Every outcome, including the one a trailing write gives ten seconds
     // later: a conflict the user never hears about is data they can lose.
     report: say,
+    // By identity alone: "Save version" stores through the autosaver
+    // (`storeWith`), so a design it stored is `lastStored()` too (amendment
+    // of 2026-12-09: what reading the file left out).
     holds: () =>
       holding !== undefined && holding.link === link && holding.doc === ctx.autosave.lastStored(),
     // No write, check, link change or load here starts before `prior` has
@@ -285,12 +296,21 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
     let doc: ExtrudoDocument;
     /** The file's design, as read. */
     let file: ExtrudoDocument;
+    /**
+     * What reading the file left out (a file from a newer Extrudo, damaged or
+     * missing fonts), said once the page holds the file's design, as opening a
+     * file says it.
+     */
+    let notices: string[];
+    /** Keys or sheet items this version doesn't know were left out of the design. */
+    let leftOut: boolean;
     try {
       const { bytes, modified } = await readFile(current.file);
       // No write-back runs until the link is on the loaded file: this is an
       // exclusive turn, which every write waits for.
       read = { modified, sha256: await sha256HexAsync(bytes) };
       const archive = readArchive(bytes);
+      leftOut = archive.dropped.length > 0;
       // The bytes before the document that names them (ADR-0061 §2), so
       // their total is checked first.
       assertAttachmentBudget(archive.doc, archive.attachments);
@@ -299,6 +319,23 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
           await ctx.projects.writeAttachment(id, sha256, file);
         }
       }
+      // A font is missing only if the loaded document names it and neither
+      // the file nor this project holds it (the load takes the document, not
+      // the file's versions, into storage that may have the font already).
+      let missing = 0;
+      for (const hash of attachmentHashes(archive.doc)) {
+        if (!archive.attachments.has(hash) && !(await ctx.projects.readAttachment(id, hash))) {
+          missing++;
+        }
+      }
+      notices = [
+        // 'drops': the next write-back writes this design over the file, as a
+        // save over a stored project does (amendment of 2026-12-09: what
+        // reading the file left out).
+        loadNotice(archive, 'drops'),
+        damagedNotice(archive),
+        missingFontsNotice(missing),
+      ].filter((notice): notice is string => notice !== undefined);
       // Closed meanwhile (during the read): the design is not restored or
       // stored and the link stays, so the next open's check finds the change
       // again. Only the file's attachments are in storage by now, named by
@@ -318,6 +355,16 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       ctx.notify('error', `Couldn't load ${current.file}: ${describeError(error)}`);
       return;
     }
+    /**
+     * What the read left out, said wherever the load says "Loaded …" (its
+     * message, its "couldn't store", its "couldn't record"), a page closed
+     * meanwhile included (toasts are app-wide, and nothing says it later);
+     * never for an overtaken load, which says nothing.
+     */
+    const sayLeftOut = () => {
+      if (overtaken()) return;
+      for (const notice of notices) ctx.notify('info', notice, { lifetime: NOTICE_LIFETIME_MS });
+    };
     // Whether the restored design is the file's. Outside the try above: the
     // design is restored by now. Both are documents read from JSON, so the
     // comparison has nothing to throw on; if it ever did, they count as
@@ -342,6 +389,7 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
         'error',
         `Loaded ${current.file}, but couldn't store it in this browser: ${describeError(error)}`,
       );
+      sayLeftOut();
       return;
     }
     // Overtaken during the store (see above): the page opened meanwhile
@@ -364,8 +412,12 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       // (the saves of the design as it was and the load's own store are owed
       // nothing). When it is not (the restore never lowers the annotation
       // counter, normalizes groups and takes no blank name), the load's own
-      // save stays owed, so the file gets the design.
-      if (same) holding = { doc, link: next };
+      // save stays owed, so the file gets the design. Unless the read left
+      // keys out: then that write would take them from the file before the
+      // user could read the notice, for differences nothing of the user's
+      // made; they reach the file with the next stored design (amendment of
+      // 2026-12-09: what reading the file left out).
+      if (same || leftOut) holding = { doc, link: next };
     } catch (error) {
       // Loaded and stored, but still linked as before: the next write finds
       // the change again.
@@ -373,9 +425,11 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
         'error',
         `Loaded ${current.file}, but couldn't record it as the linked file: ${describeError(error)}`,
       );
+      sayLeftOut();
       return;
     }
     ctx.notify('success', `Loaded ${current.file} from the linked folder.`);
+    sayLeftOut();
   };
 
   /** Takes the file as it is now and writes over it. */
@@ -432,6 +486,10 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       const done = (async () => {
         await ready;
         await ctx.autosave.flush();
+        // A version still being stored (Save version, the page closing
+        // meanwhile): its design is `lastStored()` once it has, so the file
+        // is owed it when it differs from the one the file holds.
+        await ctx.autosave.storesSettled();
         const outcome = await sync.flush(unsaved);
         await Promise.allSettled(linking);
         return outcome;

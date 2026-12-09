@@ -42,6 +42,7 @@ async function setup() {
         flushed++;
       },
       getState: () => ({ status: 'saved', error: undefined, savedAt: undefined }),
+      storeWith: (save) => save(store.getState().doc),
     },
     now: () => '2026-09-29T08:00:00.000Z',
   };

@@ -1,4 +1,5 @@
-import { memoryProjectStore, type ProjectStore, sha256Hex } from '@extrudo/storage';
+import { createDocument } from '@extrudo/core';
+import { memoryProjectStore, type ProjectStore, sha256Hex, writeArchive } from '@extrudo/storage';
 import { describe, expect, it } from 'vitest';
 import { isErrorEnvelope } from '../shared/errors';
 import { storeCall } from './store-call';
@@ -37,5 +38,27 @@ describe('storeCall serialises errors for the bridge (P6-01 review)', () => {
     } as unknown as ProjectStore;
     const result = await storeCall(store, 'load', ['x']);
     expect(result).toEqual({ error: { name: 'Error', message: 'something else' } });
+  });
+});
+
+describe("storeCall: importFile's wording (ADR-0065, amendment of 2026-12-09)", () => {
+  /** A file from a newer Extrudo with one key this version doesn't know. */
+  const newer = () => {
+    const raw = JSON.parse(JSON.stringify(createDocument({ name: 'Theirs' })));
+    raw.formatVersion = 3;
+    raw.grid = { step: 5 };
+    return writeArchive(raw);
+  };
+  const notices = async (args: unknown[]) =>
+    ((await storeCall(memoryProjectStore(), 'importFile', args)) as { notices: string[] }).notices;
+
+  it("'drops' says that saving loses what was left out; anything else is an Import…", async () => {
+    expect(await notices([newer(), 'drops'])).toEqual([
+      "This design was saved by a newer Extrudo (file format 3; this version reads 2). 1 setting this version doesn't know was left out. Saving here loses them; reload to update Extrudo first if you need them.",
+    ]);
+    const copy =
+      "This design was saved by a newer Extrudo (file format 3; this version reads 2). 1 setting this version doesn't know was left out. The file itself is unchanged.";
+    expect(await notices([newer()])).toEqual([copy]);
+    expect(await notices([newer(), 'something'])).toEqual([copy]);
   });
 });

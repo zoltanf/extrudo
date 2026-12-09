@@ -7,7 +7,7 @@ import { memoryProjectStore, sha256Hex, writeArchive } from '@extrudo/storage';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { appNotifications } from '../design-system/notifications';
 import { takeModelImport } from '../features/import';
-import { memoryPreferences, type Platform } from '../platform';
+import { type LinkedFolders, memoryPreferences, type Platform } from '../platform';
 import {
   CHECKING_TEXT,
   createBlankProject,
@@ -17,12 +17,14 @@ import {
   importF3dFile,
   importFcstdFile,
   importNotices,
+  importProject,
   isFcstd,
   MAX_F3D_BYTES,
   MAX_FCSTD_BYTES,
   NEW_DESIGN_UNITS_KEY,
   newDesignUnits,
   openExternalFile,
+  openLinkedFile,
   parameterNotices,
   READING_TEXT,
   saveF3dImport,
@@ -1153,5 +1155,99 @@ describe('parameterNotices (ADR-0144 S10)', () => {
         report({ parameters: [param('sheet', 'S')], renames: [renames[0] as (typeof renames)[0]] }),
       )[1],
     ).toBe("One name changed to fit Extrudo's rules: cos to cos_1.");
+  });
+});
+
+/**
+ * A file from a newer Extrudo (format 3) with two keys this version doesn't
+ * know: what each open path tells the project's page (ADR-0065, amendment of
+ * 2026-12-09: what reading the file left out).
+ */
+describe('opening a file from a newer Extrudo: what the notice says saving does', () => {
+  const globals = globalThis as { window?: { location: { hash: string } } };
+  beforeEach(() => {
+    globals.window = { location: { hash: '' } };
+  });
+  afterEach(() => {
+    delete globals.window;
+  });
+
+  const newerBytes = () => {
+    const raw = JSON.parse(JSON.stringify(createDocument({ name: 'Theirs' })));
+    raw.formatVersion = 3;
+    raw.layers = [{ name: 'Front' }];
+    raw.settings.snapAngle = 15;
+    return writeArchive(raw);
+  };
+  const HEAD =
+    "This design was saved by a newer Extrudo (file format 3; this version reads 2). 2 settings this version doesn't know were left out.";
+  /** Linked to the file read: its next write-back goes over it. */
+  const LINKED = `${HEAD} Saving here loses them; reload to update Extrudo first if you need them.`;
+  /** A copy: the file stays as it is (today's text, unchanged). */
+  const COPY = `${HEAD} The file itself is unchanged.`;
+
+  const folderWith = (bytes: Uint8Array): LinkedFolders =>
+    ({
+      current: async () => ({
+        read: async () => ({ bytes, modified: 456 }),
+      }),
+    }) as unknown as LinkedFolders;
+
+  it('the linked folder (home screen): links the design to the file, and says saving loses them', async () => {
+    const projects = memoryProjectStore();
+    const bytes = newerBytes();
+    const summary = await openLinkedFile(
+      fakePlatform(projects),
+      folderWith(bytes),
+      'Theirs.extrudo',
+    );
+    expect(takeOpenNotices(summary.id)).toEqual([LINKED]);
+    // Stored and linked as before: the file's design, the file and its time.
+    expect((await projects.get(summary.id))?.linked).toEqual({
+      file: 'Theirs.extrudo',
+      modified: 456,
+    });
+    expect((await projects.load(summary.id)).name).toBe('Theirs');
+    expect(await projects.list()).toHaveLength(1);
+  });
+
+  it('the desktop open of a file: links it external, and says saving loses them', async () => {
+    const projects = memoryProjectStore();
+    const bytes = newerBytes();
+    const summary = await openExternalFile(fakePlatform(projects), {
+      path: '/models/Theirs.extrudo',
+      name: 'Theirs.extrudo',
+      bytes,
+      modified: 123,
+    });
+    expect(takeOpenNotices(summary.id)).toEqual([LINKED]);
+    expect((await projects.get(summary.id))?.linked).toEqual({
+      file: '/models/Theirs.extrudo',
+      modified: 123,
+      sha256: sha256Hex(bytes),
+      external: true,
+    });
+  });
+
+  it('keeps what main does: the desktop open of an .extrudo.gz is a copy, not linked, and says the file is unchanged', async () => {
+    const projects = memoryProjectStore();
+    const summary = await openExternalFile(fakePlatform(projects), {
+      path: '/models/Theirs.extrudo.gz',
+      name: 'Theirs.extrudo.gz',
+      bytes: new Uint8Array(gzipSync(newerBytes())),
+      modified: 123,
+    });
+    expect(takeOpenNotices(summary.id)).toEqual([COPY]);
+    expect((await projects.get(summary.id))?.linked).toBeUndefined();
+  });
+
+  it('keeps what main does: Import… is a copy, not linked, and says the file is unchanged', async () => {
+    const projects = memoryProjectStore();
+    const file = new File([newerBytes() as Uint8Array<ArrayBuffer>], 'Theirs.extrudo');
+    const platform = { projects, files: { pick: async () => file } } as unknown as Platform;
+    const summary = await importProject(platform);
+    const id = summary?.id ?? '';
+    expect(takeOpenNotices(id as never)).toEqual([COPY]);
+    expect((await projects.get(id as never))?.linked).toBeUndefined();
   });
 });

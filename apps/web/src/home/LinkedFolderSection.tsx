@@ -6,7 +6,7 @@
  */
 import { useState } from 'react';
 import type { Platform } from '../platform';
-import { describeError, noteOnOpen } from '../project/actions';
+import { describeError, openLinkedFile } from '../project/actions';
 import { navigate, projectHref } from '../routes';
 import { type LinkedFolderActions, LinkedFolderCards, useLinkedFolder } from './LinkedFolder';
 
@@ -43,17 +43,7 @@ function LinkedFolder({
   const open = async (name: string) => {
     setOpening(name);
     try {
-      const folder = await folders.current();
-      if (!folder) throw new Error('There is no linked folder.');
-      const { bytes, modified } = await folder.read(name);
-      const notices: string[] = [];
-      const summary = await platform.projects.importFile(
-        new Blob([bytes as Uint8Array<ArrayBuffer>]),
-        { onNotice: (message) => notices.push(message) },
-      );
-      // The link lives in the project index, not the document (ADR-0065 §3).
-      await platform.projects.link(summary.id, { file: name, modified });
-      for (const notice of notices) noteOnOpen(summary.id, notice);
+      const summary = await openLinkedFile(platform, folders, name);
       navigate(projectHref(summary.id));
     } catch (error) {
       push('error', `Couldn't open ${name}: ${describeError(error)}`);

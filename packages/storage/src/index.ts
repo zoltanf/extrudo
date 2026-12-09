@@ -5,7 +5,9 @@
 export {
   type Archive,
   attachmentNotices,
+  damagedNotice,
   type Manifest,
+  missingFontsNotice,
   readArchive,
   writeArchive,
 } from './archive';
@@ -54,6 +56,7 @@ export { SHA256_PATTERN, sha256Hex, sha256HexAsync } from './sha256';
 export {
   ArchiveError,
   type ArchiveErrorCode,
+  type ImportOptions,
   type LinkedFile,
   type LoadOptions,
   MAX_ATTACHMENT_BYTES,

@@ -68,9 +68,15 @@ describe('issued paths kept across restarts (2026-10-12)', () => {
 
   it('keeps the newest paths up to the limit', () => {
     const kept = join(dir, 'external-paths.json');
+    // A kept file at the limit, oldest first, as `issue` writes it: one more
+    // issue then writes once, where issuing them all wrote the file each time
+    // (seconds on a slow disk, every write flushed).
+    const full = ['/first.extrudo'];
+    for (let n = 0; n < MAX_EXTERNAL_PATHS - 1; n++) full.push(`/p${n}.extrudo`);
+    writeFileSync(kept, `${JSON.stringify({ paths: full }, null, 2)}\n`);
     const paths = createExternalPaths(kept);
-    paths.issue('/first.extrudo');
-    for (let n = 0; n < MAX_EXTERNAL_PATHS; n++) paths.issue(`/p${n}.extrudo`);
+    expect(paths.issued('/first.extrudo')).toBe(true);
+    paths.issue(`/p${MAX_EXTERNAL_PATHS - 1}.extrudo`);
     const later = createExternalPaths(kept);
     expect(later.issued('/first.extrudo')).toBe(false);
     expect(later.issued('/p0.extrudo')).toBe(true);

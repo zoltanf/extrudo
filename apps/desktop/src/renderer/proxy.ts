@@ -73,7 +73,11 @@ export function createStoreProxy(api: ExtrudoApi): ProjectStore {
     },
     async importFile(file: Blob, options) {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const { value, notices } = await call<Noticed<ProjectSummary>>('importFile', bytes);
+      const { value, notices } = await call<Noticed<ProjectSummary>>(
+        'importFile',
+        bytes,
+        ...(options?.saving === 'drops' ? ['drops'] : []),
+      );
       for (const message of notices) options?.onNotice?.(message);
       return value;
     },
