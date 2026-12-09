@@ -736,7 +736,7 @@ describe('(d) Load from disk: no older design written over the loaded file', () 
     expect(t.timers.count()).toBe(0);
   });
 
-  it('the thumbnail shows the loaded design, taken once the model has computed it', async () => {
+  it('keeps what main does: the thumbnail shows the loaded design, taken once the model has computed it', async () => {
     const t = await conflicted();
     const before = t.thumbnails.length;
     t.load.run();
@@ -749,7 +749,7 @@ describe('(d) Load from disk: no older design written over the loaded file', () 
     expect(t.thumbnails.slice(before)).toEqual([['fromDisk']]);
   });
 
-  it("one writer: an edit while the load's slow save of the loaded design runs is stored last", async () => {
+  it("keeps what main does: one writer, an edit while the load's slow save of the loaded design runs is stored last", async () => {
     const t = await conflicted();
     t.slowSave((doc) => marks(doc).join() === 'fromDisk');
     t.load.run();
@@ -873,7 +873,7 @@ describe('close', () => {
     expect(t.timers()).toBe(0);
   });
 
-  it('after a failed write, writes even with no edit since', async () => {
+  it('keeps what main does: after a failed write, a close writes even with no edit since', async () => {
     const t = syncSetup();
     t.auto();
     t.failNextWrite();
@@ -882,7 +882,7 @@ describe('close', () => {
     expect(t.written).toEqual([1]);
   });
 
-  it('a failed write arms no retry by itself', async () => {
+  it('keeps what main does: a failed write arms no retry by itself', async () => {
     const t = syncSetup();
     t.auto();
     t.failNextWrite();
@@ -902,7 +902,7 @@ describe('close', () => {
     expect(t.written).toEqual([]);
   });
 
-  it('a failed close write resolves with the error and leaves the link', async () => {
+  it('a failed close write resolves with the error and leaves the link, as on main, and leaves no timer armed', async () => {
     const t = syncSetup();
     t.auto();
     await t.sync.saved();
@@ -982,7 +982,8 @@ describe('hard conditions (amendment of 2026-12-09)', () => {
     const first = t.sync.saved();
     await vi.waitFor(() => expect(t.pending).toHaveLength(1));
     t.edit(2);
-    await t.sync.saved();
+    // Not awaited: on main a save during a write waited for that write.
+    void t.sync.saved();
     const closing = t.sync.flush();
     // Another program writes the file between our first write and the next
     // (the first write looked before this hook was set).
@@ -1002,7 +1003,8 @@ describe('hard conditions (amendment of 2026-12-09)', () => {
     const first = t.sync.saved();
     await vi.waitFor(() => expect(t.pending).toHaveLength(1));
     t.edit(2);
-    await t.sync.saved();
+    // Not awaited: on main a save during a write waited for that write.
+    void t.sync.saved();
     // Queued while the first write's link isn't recorded yet: no false conflict.
     const closing = t.sync.flush();
     t.auto();
@@ -1028,7 +1030,7 @@ describe('hard conditions (amendment of 2026-12-09)', () => {
     expect(t.written).toEqual([1, 2]);
   });
 
-  it('2. a save before the running write built its archive owes no second write', async () => {
+  it('2. keeps what main does: a save before the running write built its archive owes no second write', async () => {
     const t = syncSetup();
     t.auto();
     // The write is held at its look at the file; the save comes then.
@@ -1037,7 +1039,8 @@ describe('hard conditions (amendment of 2026-12-09)', () => {
     const first = t.sync.saved();
     await vi.waitFor(() => expect(t.onDiskCalls()).toBe(1));
     t.edit(2);
-    await t.sync.saved();
+    // Not awaited: on main a save during a write waited for that write.
+    void t.sync.saved();
     t.beforeOnDisk = undefined;
     look.release();
     await first;
@@ -1063,7 +1066,7 @@ describe('hard conditions (amendment of 2026-12-09)', () => {
     expect([...t.disk.bytes]).toEqual([2]);
   });
 
-  it('4. work that throws leaves nothing stuck', async () => {
+  it('4. guards the queue: an exclusive turn that throws leaves nothing stuck', async () => {
     const t = syncSetup();
     t.auto();
     await expect(
