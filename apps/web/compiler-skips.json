@@ -10,7 +10,6 @@
   "features/scriptEditor.tsx": ["ScriptEditor"],
   "features/useFeatureDialogs.ts": ["useFeatureDialogs"],
   "home/HomeScreen.tsx": ["HomeScreen"],
-  "home/LinkedFolderSection.tsx": ["LinkedFolder"],
   "joints/useJointCheck.ts": ["useJointCheck"],
   "joints/useJointDialog.ts": ["useJointDialog"],
   "macro/MacroDialog.tsx": ["useCodeView"],
