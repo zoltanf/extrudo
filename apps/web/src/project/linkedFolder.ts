@@ -237,8 +237,10 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
           await ctx.projects.writeAttachment(id, sha256, file);
         }
       }
-      // Closed meanwhile (during the read): nothing is loaded, stored or linked, and the
-      // next open's check finds the change again.
+      // Closed meanwhile (during the read): the design is not restored or
+      // stored and the link stays, so the next open's check finds the change
+      // again. Only the file's attachments are in storage by now, named by
+      // nothing.
       if (closed) return;
       // A whole document in one undo step: end whatever holds a transaction.
       endBeforeRestore();
@@ -256,9 +258,19 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       // autosave's own path, so no save of it lands after this one, and with
       // no forced thumbnail: the model hasn't computed the loaded design yet.
       await ctx.autosave.store();
+    } catch (error) {
+      // On screen but not stored: the link stays, so the next write finds the
+      // change again rather than writing the old stored design over the file.
+      ctx.notify(
+        'error',
+        `Loaded ${current.file}, but couldn't store it in this browser: ${describeError(error)}`,
+      );
+      return;
+    }
+    try {
       // The file as read is now ours, so the next save writes it rather than
-      // finding the same change again. The index first: the link in memory
-      // never runs ahead of it.
+      // finding the same change again. The index first, so here the link in
+      // memory never runs ahead of it.
       const next: LinkedFile = {
         file: current.file,
         ...read,
@@ -267,11 +279,11 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       await ctx.projects.link(id, next);
       link = next;
     } catch (error) {
-      // On screen but not stored: the link stays, so the next write finds the
-      // change again rather than writing the old stored design over the file.
+      // Loaded and stored, but still linked as before: the next write finds
+      // the change again.
       ctx.notify(
         'error',
-        `Loaded ${current.file}, but couldn't store it in this browser: ${describeError(error)}`,
+        `Loaded ${current.file}, but couldn't record it as the linked file: ${describeError(error)}`,
       );
       return;
     }
@@ -296,7 +308,7 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
           modified: current.onDisk,
           ...(link?.external ? { external: true as const } : {}),
         };
-        // The index first: the link in memory never runs ahead of it.
+        // The index first, so here the link in memory never runs ahead of it.
         await ctx.projects.link(id, next);
         link = next;
         return true;
@@ -340,6 +352,9 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
         // What was said about the old file no longer applies to the new one.
         conflict = undefined;
         lastError = undefined;
+        // Save As… just wrote the new file: a failed write to the old one is
+        // owed to nobody.
+        sync.forgetFailure();
         await ctx.projects.link(id, next);
       });
     },

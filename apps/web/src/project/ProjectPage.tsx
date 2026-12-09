@@ -41,6 +41,7 @@ import {
   automaticThumbnail,
   closeAutosaver,
   createAutosaver,
+  modelSettled,
 } from './autosave';
 import { useLinkedFolder } from './useLinkedFolder';
 import { useModelCache } from './useModelCache';
@@ -280,10 +281,7 @@ function useAutosave(
         const { view, projection, visualStyle } = viewport.getState();
         return [store.getState().doc, view, projection, visualStyle];
       },
-      thumbnailReady: () => {
-        const { status } = model.getState();
-        return buttons === 0 && status !== 'computing' && status !== 'idle';
-      },
+      thumbnailReady: () => buttons === 0 && modelSettled(model.getState()),
     });
     setAutosave(autosaver);
     const rescue = () => {

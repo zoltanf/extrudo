@@ -90,7 +90,8 @@ export function createAutosaver(options: AutosaveOptions): Autosaver {
       state.setState({ status: 'saving' });
       try {
         const summary = await projects.save(store.getState().doc);
-        // A closed design takes no thumbnail: the viewport shows another.
+        // A closed design takes no thumbnail. Its viewport is unmounted and
+        // has cleared its snapshot by then; this is a safety net.
         if (!disposed) thumbnails.request(summary.id);
         state.setState({
           status: dirty ? 'unsaved' : 'saved',
@@ -159,6 +160,17 @@ export function automaticThumbnail(
 ): Promise<Blob | null> {
   if (losses > 0 || !snapshot) return Promise.resolve(null);
   return snapshot();
+}
+
+/**
+ * Whether the viewport shows the document as it is: a recompute has finished
+ * and none is running or about to start. After a change the recomputer waits
+ * a moment (`pending`) before it says `computing`, and meanwhile `status`
+ * still describes the last result, so a thumbnail taken then would show the
+ * bodies from before the change under the new document's key.
+ */
+export function modelSettled(model: { status: string; pending: boolean }): boolean {
+  return !model.pending && model.status !== 'computing' && model.status !== 'idle';
 }
 
 /** Whether two thumbnail keys show the same picture: every item identical. */

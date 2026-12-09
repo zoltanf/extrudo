@@ -27,7 +27,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ToastOptions } from '../design-system';
 import type { FolderFile, LinkedFolders, Platform } from '../platform';
 import { openExternalFile } from './actions';
-import { AUTOSAVE_DELAY, closeAutosaver, createAutosaver } from './autosave';
+import { AUTOSAVE_DELAY, closeAutosaver, createAutosaver, modelSettled } from './autosave';
 import { createLinkedProject } from './linkedFolder';
 import { createLinkSync, type LinkContext, type LinkOutcome, type LinkTimer } from './linkedSync';
 import { restoreDocument } from './versions';
@@ -276,6 +276,7 @@ describe("(c) two writes, the first one's hash slow", () => {
 function heldFolder() {
   const files = new Map<string, { bytes: Uint8Array; modified: number }>();
   const holds = { write: false, read: false };
+  const fails = { write: 0 };
   const waiting: (() => void)[] = [];
   const pause = async (on: boolean) => {
     if (!on) return;
@@ -303,6 +304,10 @@ function heldFolder() {
       },
       write: async (name, bytes) => {
         await pause(holds.write);
+        if (fails.write > 0) {
+          fails.write--;
+          throw new Error('The disk is full.');
+        }
         const modified = (files.get(name)?.modified ?? 0) + 1_000;
         files.set(name, { bytes, modified });
         return { modified };
@@ -314,6 +319,7 @@ function heldFolder() {
     folders,
     files,
     holds,
+    fails,
     waiting,
     releaseAll: () => {
       for (const release of waiting.splice(0)) release();
@@ -334,8 +340,11 @@ const marks = (doc: ExtrudoDocument) => doc.parameters.map((p) => p.name);
  * A linked project as the app makes it (`useAutosave`, `useLinkedFolder`): a
  * real autosave at its real delay, whose every finished save starts a
  * write-back; the real restore, which keeps the design as a version first; a
- * thumbnail of what the viewport shows, taken once the model has computed
- * (`compute`). On fake timers: `settle` and `wait` move them. The store's
+ * model driven as the app's recomputer drives it (a change sets `pending`, 30 ms
+ * later it says `computing`, `compute` finishes it), with the app's
+ * `thumbnailReady` and a thumbnail of what the viewport shows, keyed by the
+ * document; idle time as a browser gives it (5 ms). On fake timers: `settle`
+ * and `wait` move them. The store's
  * saves can be slowed, its version saves held, and its saves and link records
  * made to fail.
  */
@@ -383,10 +392,20 @@ async function projectSetup() {
   await memory.save(store.getState().doc);
   /** What the viewport shows: the design as the model last computed it. */
   let shown = marks(store.getState().doc);
-  let computed = true;
+  const model = { status: 'ready', pending: false };
+  let gather: ReturnType<typeof setTimeout> | undefined;
   const unwatch = store.subscribe((s, previous) => {
-    if (s.doc !== previous.doc) computed = false;
+    if (s.doc === previous.doc) return;
+    model.pending = true;
+    clearTimeout(gather);
+    gather = setTimeout(() => {
+      model.pending = false;
+      model.status = 'computing';
+    }, 30);
   });
+  const idle = globalThis as { requestIdleCallback?: unknown; cancelIdleCallback?: unknown };
+  idle.requestIdleCallback = (run: () => void) => setTimeout(run, 5);
+  idle.cancelIdleCallback = (handle: ReturnType<typeof setTimeout>) => clearTimeout(handle);
   const thumbnails: string[][] = [];
   const autosave = createAutosaver({
     store,
@@ -395,7 +414,8 @@ async function projectSetup() {
       thumbnails.push(shown);
       return new Blob(['png']);
     },
-    thumbnailReady: () => computed,
+    thumbnailKey: () => [store.getState().doc],
+    thumbnailReady: () => modelSettled(model),
   });
   const timers = fakeTimer();
   const notifications: { tone: string; text: string; options?: ToastOptions }[] = [];
@@ -420,6 +440,8 @@ async function projectSetup() {
     unsubscribe();
     unwatch();
     autosave.dispose();
+    delete idle.requestIdleCallback;
+    delete idle.cancelIdleCallback;
   });
   await project.linkNow();
   const change = (name: string) =>
@@ -459,8 +481,10 @@ async function projectSetup() {
     wait: (ms: number) => vi.advanceTimersByTimeAsync(ms),
     /** The model computes the design as it is now, and the viewport shows it. */
     compute: () => {
+      clearTimeout(gather);
       shown = marks(store.getState().doc);
-      computed = true;
+      model.status = 'ready';
+      model.pending = false;
     },
     /** A change the user made, not saved yet. */
     change,
@@ -562,6 +586,20 @@ describe('(b) Save As… during a running write-back', () => {
     // The old file is as the other program left it.
     expect(t.file().modified).toBe(99_999);
     expect(t.onDisk()).toEqual(['fromDisk']);
+  });
+});
+
+describe('Save As… after a failed write', () => {
+  it('the close owes the new file nothing', async () => {
+    const t = await projectSetup();
+    t.passThrottle();
+    t.folder.fails.write = 1;
+    await t.edit('edited');
+    await writesDone(t);
+    expect(t.texts(0)).toContain('The disk is full.');
+    const saveAs: LinkedFile = { file: '/elsewhere/Copy.extrudo', modified: 7, external: true };
+    await t.project.adopt(saveAs);
+    expect(await t.close()).toEqual({ kind: 'skipped' });
   });
 });
 
@@ -719,7 +757,8 @@ describe('(d) Load from disk: no older design written over the loaded file', () 
     expect(t.onDisk()).toEqual(['fromDisk']);
     expect(await t.stored()).toEqual(['fromDisk']);
     expect(t.project.link()?.modified).toBe(99_999);
-    // The closed design takes no thumbnail: the viewport shows another.
+    // The closed design takes no thumbnail (a safety net: the app's viewport
+    // has cleared its snapshot by then).
     t.compute();
     await t.wait(5_000);
     expect(t.thumbnails.slice(before)).toEqual([]);
@@ -736,20 +775,40 @@ describe('(d) Load from disk: no older design written over the loaded file', () 
     expect(t.timers.count()).toBe(0);
   });
 
-  it('keeps what main does: the thumbnail shows the loaded design, taken once the model has computed it', async () => {
+  it('the thumbnail waits for the recompute: a save in its pending window takes none; the loaded design is taken once computed', async () => {
     const t = await conflicted();
     const before = t.thumbnails.length;
     t.load.run();
+    // The load's save comes right after the restore, while the model is
+    // still pending, and idle time comes before the recompute starts.
     await loaded(t);
-    // Idle time passes while the model still computes: no thumbnail.
     await t.wait(5_000);
     expect(t.thumbnails.slice(before)).toEqual([]);
     t.compute();
     await t.wait(5_000);
     expect(t.thumbnails.slice(before)).toEqual([['fromDisk']]);
+    // Another save of the same design takes none: same key.
+    await t.autosave.store();
+    await t.wait(5_000);
+    expect(t.thumbnails.slice(before)).toEqual([['fromDisk']]);
   });
 
-  it("keeps what main does: one writer, an edit while the load's slow save of the loaded design runs is stored last", async () => {
+  it("one writer: an edit while the load's slow save of the loaded design runs is saved after it", async () => {
+    const t = await conflicted();
+    t.slowSave((doc) => marks(doc).join() === 'fromDisk');
+    t.load.run();
+    await vi.waitFor(() => expect(t.slowSaves).toHaveLength(1));
+    // 100 ms into the second that save takes: sooner than autosave's delay
+    // before it ends, so a save of autosave's own would land first.
+    await t.wait(100);
+    t.change('later');
+    await t.wait(5_000);
+    await loaded(t);
+    expect(await t.stored()).toEqual(['fromDisk', 'later']);
+    expect(t.autosave.getState().status).toBe('saved');
+  });
+
+  it("guards one writer: an edit just after the load's slow save is stored last (a second save of the loaded design would land after it)", async () => {
     const t = await conflicted();
     t.slowSave((doc) => marks(doc).join() === 'fromDisk');
     t.load.run();
@@ -760,6 +819,20 @@ describe('(d) Load from disk: no older design written over the loaded file', () 
     await loaded(t);
     expect(await t.stored()).toEqual(['fromDisk', 'later']);
     expect(t.autosave.getState().status).toBe('saved');
+  });
+
+  it('a link record that fails after the store says what is true, and the link stays', async () => {
+    const t = await conflicted();
+    t.fails.link = 1;
+    t.load.run();
+    await vi.waitFor(() => expect(t.notifications.length).toBeGreaterThan(t.told));
+    await writesDone(t);
+    expect(t.texts(t.told)).toEqual([
+      "Loaded Bracket.extrudo, but couldn't record it as the linked file: The project index is locked.",
+    ]);
+    expect(await t.stored()).toEqual(['fromDisk']);
+    expect(t.project.link()).toEqual(t.link0);
+    expect((await t.projects.get(t.id))?.linked).toEqual(t.link0);
   });
 
   it('a store that fails after the restore says what is true, and the link stays', async () => {

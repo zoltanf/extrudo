@@ -9,9 +9,9 @@
  * A save writes the archive (`ProjectStore.archiveBytes`, exactly what an
  * export downloads) into the file, at most once every {@link
  * LINK_THROTTLE_MS} and with the throttle trailing, and once more when the
- * project closes if the file is owed anything. Before writing, the file's own `lastModified` is compared
- * with the one recorded in the project index: someone else changed the file,
- * so nothing is written. A time that moved over the same bytes is not a
+ * project closes if the file is owed anything. Before writing, the file's own
+ * `lastModified` is compared with the one recorded in the project index:
+ * someone else changed the file, so nothing is written. A time that moved over the same bytes is not a
  * change: a sync client (most likely Google Drive's G: drive) can touch the
  * time of a file it uploads, and every write after that was a false conflict
  * (issue #155).
@@ -120,6 +120,12 @@ export interface LinkSync {
   flush(unsaved?: boolean): Promise<LinkOutcome>;
   /** One write now, owed or not, after whatever runs (Overwrite). */
   writeNow(): Promise<LinkOutcome>;
+  /**
+   * The link moved to a file written elsewhere (Save As…): a write attempt
+   * that failed on the old file is no longer owed. Call it in the turn that
+   * changes the link.
+   */
+  forgetFailure(): void;
   /**
    * Starts writing this project to `file`, creating it: the "Save to Linked
    * Folder" command (ADR-0065 §3). Whether a file of that name is already
@@ -317,6 +323,9 @@ export function createLinkSync(ctx: LinkContext): LinkSync {
       return queue(owes);
     },
     writeNow: () => queue(true),
+    forgetFailure: () => {
+      failed = false;
+    },
     link: (file: string) =>
       turn(async () => {
         // A second "Save to Linked Folder" that waited for the first: linked.
