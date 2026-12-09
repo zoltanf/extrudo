@@ -168,6 +168,16 @@ export function createProjectStore(options: ProjectStoreOptions): ProjectStore {
   /** The version index of a project is read and rewritten only under this lock. */
   const withVersions = <T>(id: ProjectId, task: () => Promise<T>) =>
     lock(`extrudo:versions:${id}`, task);
+  /**
+   * A project's index entry is read and put back only under this lock
+   * (ADR-0065, amendment of 2026-12-09: the index entry). A save, a rename,
+   * a thumbnail, a link change, the trash and back, and a delete each take
+   * it, so each update starts from the entry as the one before left it, and
+   * none puts back a field another changed meanwhile. One lock per project:
+   * projects don't wait for each other. Taken inside the versions lock (a
+   * version saves through `save`), never around it.
+   */
+  const withEntry = <T>(id: ProjectId, task: () => Promise<T>) => lock(`extrudo:entry:${id}`, task);
 
   const summaryOf = async (id: ProjectId) => {
     const summary = await index.get(id);
@@ -191,7 +201,13 @@ export function createProjectStore(options: ProjectStoreOptions): ProjectStore {
     return result.doc;
   };
 
-  const save = async (doc: ExtrudoDocument): Promise<ProjectSummary> => {
+  /**
+   * The document, then its entry, under the entry's lock: two saves of one
+   * project land in the order they came, the file and the entry alike.
+   */
+  const save = (doc: ExtrudoDocument): Promise<ProjectSummary> =>
+    withEntry(doc.id, () => saveNow(doc));
+  const saveNow = async (doc: ExtrudoDocument): Promise<ProjectSummary> => {
     const modified = now();
     const stored: ExtrudoDocument = {
       ...doc,
@@ -278,11 +294,13 @@ export function createProjectStore(options: ProjectStoreOptions): ProjectStore {
     return out;
   };
 
-  const writeThumbnail = async (id: ProjectId, png: Uint8Array) => {
-    const summary = await summaryOf(id);
-    await files.write(thumbnailPath(id), png);
-    await index.put({ ...summary, hasThumbnail: true });
-  };
+  /** Refuses a project that is gone (a delete that came first), before writing anything. */
+  const writeThumbnail = (id: ProjectId, png: Uint8Array) =>
+    withEntry(id, async () => {
+      const summary = await summaryOf(id);
+      await files.write(thumbnailPath(id), png);
+      await index.put({ ...summary, hasThumbnail: true });
+    });
 
   /**
    * Stores a file's bytes under its SHA-256 (ADR-0061 §2), which must be what
@@ -435,12 +453,13 @@ export function createProjectStore(options: ProjectStoreOptions): ProjectStore {
   };
 
   /** Records the linked file in the index entry, or takes the link off. */
-  const link = async (id: ProjectId, file: LinkedFile | undefined): Promise<ProjectSummary> => {
-    const summary = await summaryOf(id);
-    const next = file ? { ...summary, linked: file } : omitLink(summary);
-    await index.put(next);
-    return next;
-  };
+  const link = (id: ProjectId, file: LinkedFile | undefined): Promise<ProjectSummary> =>
+    withEntry(id, async () => {
+      const summary = await summaryOf(id);
+      const next = file ? { ...summary, linked: file } : omitLink(summary);
+      await index.put(next);
+      return next;
+    });
 
   return {
     async list() {
@@ -503,7 +522,9 @@ export function createProjectStore(options: ProjectStoreOptions): ProjectStore {
     async rename(id, name) {
       const trimmed = name.trim();
       if (!trimmed) throw new Error('A project needs a name.');
-      return save({ ...(await load(id)), name: trimmed });
+      // The read and the save under one hold of the entry's lock: a save that
+      // comes meanwhile lands after the rename, not under it.
+      return withEntry(id, async () => saveNow({ ...(await load(id)), name: trimmed }));
     },
     async duplicate(id) {
       const doc = await load(id);
@@ -512,23 +533,29 @@ export function createProjectStore(options: ProjectStoreOptions): ProjectStore {
         attachments: await attachmentBytes(id, doc, []),
       });
     },
-    async trash(id) {
-      await index.put({ ...(await summaryOf(id)), trashed: now() });
-    },
-    async restore(id) {
-      const { trashed: _, ...summary } = await summaryOf(id);
-      await index.put(summary);
-    },
+    trash: (id) =>
+      withEntry(id, async () => {
+        await index.put({ ...(await summaryOf(id)), trashed: now() });
+      }),
+    restore: (id) =>
+      withEntry(id, async () => {
+        const { trashed: _, ...summary } = await summaryOf(id);
+        await index.put(summary);
+      }),
     async purge(id) {
       // An invalid id is refused first (a `..` is a StorageError), then an
       // unknown one (ProjectNotFoundError): either way nothing on disk is
       // touched (P6-01's review).
       assertId(id);
-      await summaryOf(id);
-      // Index first: a crash then leaves an orphan folder, never a listed project without files.
-      // The whole folder goes, `attachments/` with it.
-      await index.delete(id);
-      await files.remove(projectFolder(id));
+      // Under the entry's lock: an update that came first ends before, and one
+      // that comes after finds no entry (a save makes the project again).
+      await withEntry(id, async () => {
+        await summaryOf(id);
+        // Index first: a crash then leaves an orphan folder, never a listed project without files.
+        // The whole folder goes, `attachments/` with it.
+        await index.delete(id);
+        await files.remove(projectFolder(id));
+      });
     },
     async readModelCache(id) {
       const bytes = await files.read(modelCachePath(id));

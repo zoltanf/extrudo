@@ -37,12 +37,12 @@ import {
 } from './actions';
 import {
   type Autosaver,
-  allSaved,
   automaticThumbnail,
   closeAutosaver,
   createAutosaver,
   modelSettled,
 } from './autosave';
+import { settledForOpen } from './linkedClosing';
 import { useLinkedFolder } from './useLinkedFolder';
 import { useModelCache } from './useModelCache';
 import { useRecompute } from './useRecompute';
@@ -63,9 +63,11 @@ export function ProjectPage({ id, platform }: { id: string; platform: Platform }
     let cancelled = false;
     setLoaded({ kind: 'loading' });
     (async () => {
-      // A project that was just closed may still be saving.
-      await allSaved();
       const projectId = id as ProjectId;
+      // A project that was just closed may still be saving, and writing its
+      // linked file (ADR-0065, amendment of 2026-12-09: opened again). A page
+      // that went away meanwhile overtakes nothing.
+      await settledForOpen(projectId, () => !cancelled);
       const [doc, summary] = await Promise.all([
         loadProject(platform, projectId),
         platform.projects.get(projectId),

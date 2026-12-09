@@ -103,6 +103,14 @@ export interface LinkContext {
    * write writes nothing. Without it, never.
    */
   holds?(): boolean;
+  /**
+   * Linked work of this design's closed pages still running when the design
+   * opened again (amendment of 2026-12-09: opened again): no turn of this
+   * sync starts before it has settled, however long that takes, so nothing
+   * here writes the file or records a link while a write of a closed page
+   * can still land.
+   */
+  after?: Promise<unknown>;
   /** Clock, for tests. */
   now?(): number;
   /** Timer, for tests. */
@@ -171,6 +179,8 @@ export interface LinkSync {
    * wait for itself. A save during `fn` is owed one write after it.
    */
   exclusive<T>(fn: () => Promise<T>): Promise<T>;
+  /** Whether no turn is queued or running (a write, the check, `link`, `exclusive` work). */
+  idle(): boolean;
 }
 
 export function createLinkSync(ctx: LinkContext): LinkSync {
@@ -183,7 +193,12 @@ export function createLinkSync(ctx: LinkContext): LinkSync {
    * One owner of the file and the link (amendment of 2026-12-09): writes, the
    * check and `exclusive` work run one at a time, in the order they came.
    */
-  let tail: Promise<unknown> = Promise.resolve();
+  let tail: Promise<unknown> = ctx.after
+    ? ctx.after.then(
+        () => {},
+        () => {},
+      )
+    : Promise.resolve();
   /** Turns queued or running. */
   let busy = 0;
   /**
@@ -369,6 +384,7 @@ export function createLinkSync(ctx: LinkContext): LinkSync {
         return (link && (await blocked(link))) ?? { kind: 'skipped' };
       }),
     exclusive: turn,
+    idle: () => busy === 0,
   };
 }
 
