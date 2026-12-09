@@ -34,8 +34,8 @@
  * Nothing is owed while the file holds the stored design (`holds`: Load
  * from disk read it, and no other design has been stored since): what
  * was owed before is not written, a save arms nothing and a write writes
- * nothing, so a load with no edit after it leaves the file as it was read
- * (amendment of 2026-12-09, Load from disk).
+ * nothing, so the file stays as it was read until the stored design changes,
+ * by an edit or by the app itself (amendment of 2026-12-09, Load from disk).
  */
 import { FILE_EXTENSION } from '@extrudo/core';
 import { type LinkedFile, sha256HexAsync } from '@extrudo/storage';
@@ -116,7 +116,8 @@ export interface LinkSync {
    * refused for a change on disk, or failed): an earlier call schedules the
    * write for when the throttle is up, with whatever state the project has
    * then. A call while a write or `exclusive` work runs owes one write after
-   * it, however many calls come, through the same throttle.
+   * it, however many calls come, through the same throttle. While
+   * `ctx.holds()`, it arms nothing and drops a throttled write still waiting.
    */
   saved(): Promise<LinkOutcome>;
   /**
@@ -128,10 +129,15 @@ export interface LinkSync {
    * or `unsaved`: the caller stored something no save reported (autosave's
    * last save, which comes after the app stopped listening). A throttled
    * write still waiting is cancelled when this is called; after it, saves do
-   * nothing and no timer is armed.
+   * nothing and no timer is armed. While `ctx.holds()` when its turn comes,
+   * it writes nothing, owed or `unsaved`, and resolves skipped.
    */
   flush(unsaved?: boolean): Promise<LinkOutcome>;
-  /** One write now, owed or not, after whatever runs (Overwrite). */
+  /**
+   * One write now, owed or not, after whatever runs (Overwrite), unless
+   * `ctx.holds()` when its turn comes: then nothing is written (skipped).
+   * Overwrite changes the link first, so `holds` is false for its write.
+   */
   writeNow(): Promise<LinkOutcome>;
   /**
    * The link moved to a file written elsewhere (Save As…): a write attempt

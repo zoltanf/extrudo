@@ -28,7 +28,7 @@ import type { ToastOptions } from '../design-system';
 import type { FolderFile, LinkedFolders, Platform } from '../platform';
 import { openExternalFile } from './actions';
 import { AUTOSAVE_DELAY, closeAutosaver, createAutosaver, modelSettled } from './autosave';
-import { createLinkedProject } from './linkedFolder';
+import { createLinkedProject, sameDesign } from './linkedFolder';
 import { createLinkSync, type LinkContext, type LinkOutcome, type LinkTimer } from './linkedSync';
 import { restoreDocument } from './versions';
 
@@ -357,7 +357,7 @@ const marks = (doc: ExtrudoDocument) => doc.parameters.map((p) => p.name);
  * saves can be slowed, its version saves held, and its saves and link records
  * made to fail.
  */
-async function projectSetup() {
+async function projectSetup({ local = {} }: { local?: Partial<ExtrudoDocument> } = {}) {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const folder = heldFolder();
   const memory = memoryProjectStore();
@@ -406,7 +406,7 @@ async function projectSetup() {
       return memory.link(id, file);
     },
   };
-  const store = createDocumentStore(createDocument({ name: 'Bracket' }));
+  const store = createDocumentStore({ ...createDocument({ name: 'Bracket' }), ...local });
   const id = store.getState().doc.id;
   await memory.save(store.getState().doc);
   /** What the viewport shows: the design as the model last computed it. */
@@ -537,13 +537,21 @@ async function projectSetup() {
   };
 }
 
-/** A project whose file someone else changed, with the conflict toast it got. */
-async function conflicted() {
-  const t = await projectSetup();
-  t.folder.files.set('Bracket.extrudo', {
-    bytes: writeArchive({ ...createDocument({ name: 'Bracket' }), parameters: [mark('fromDisk')] }),
-    modified: 99_999,
+/** The design another program put in the file: named "Theirs", with the mark `fromDisk`. */
+const theirs = (extra: Partial<ExtrudoDocument> = {}) =>
+  writeArchive({
+    ...createDocument({ name: 'Theirs' }),
+    parameters: [mark('fromDisk')],
+    ...extra,
   });
+
+/**
+ * A project whose file someone else changed, with the conflict toast it got.
+ * The file's design is named "Theirs" (the project and its file are "Bracket").
+ */
+async function conflicted(options: Parameters<typeof projectSetup>[0] = {}) {
+  const t = await projectSetup(options);
+  t.folder.files.set('Bracket.extrudo', { bytes: theirs(), modified: 99_999 });
   t.passThrottle();
   await t.edit('mine');
   t.compute();
@@ -911,10 +919,6 @@ describe('(d) Load from disk: no older design written over the loaded file', () 
   });
 });
 
-/** The design another program put in the file, for the open check's conflict. */
-const theirs = () =>
-  writeArchive({ ...createDocument({ name: 'Bracket' }), parameters: [mark('fromDisk')] });
-
 describe('Load from disk leaves the file as read (ADR-0065, amendment of 2026-12-09: Load from disk)', () => {
   it('1. no edit after the load: no write at once, none when the throttle is up, none on close; the file and the link are as read', async () => {
     const t = await conflicted();
@@ -937,6 +941,76 @@ describe('Load from disk leaves the file as read (ADR-0065, amendment of 2026-12
     await writesDone(t);
     expect(t.file()).toBe(read);
     expect(t.texts(t.told)).toEqual(['Loaded Bracket.extrudo from the linked folder.']);
+  });
+
+  it("1. Load from disk takes the file's name too: nothing is written, the close writes nothing", async () => {
+    const t = await conflicted();
+    const read = t.file();
+    t.load.run();
+    await loaded(t);
+    expect(t.store.getState().doc.name).toBe('Theirs');
+    expect(t.design()).toEqual(['fromDisk']);
+    expect((await t.projects.get(t.id))?.name).toBe('Theirs');
+    t.passThrottle();
+    t.timers.fire();
+    await writesDone(t);
+    expect(t.file()).toBe(read);
+    expect(await t.close()).toEqual({ kind: 'skipped' });
+    expect(t.file()).toBe(read);
+  });
+
+  it('1. the version kept before the load has the old name, and one undo brings the old name and design back, which is written', async () => {
+    const t = await conflicted();
+    t.load.run();
+    await loaded(t);
+    expect(t.store.getState().doc.name).toBe('Theirs');
+    const [kept] = await t.projects.versions(t.id);
+    expect(kept?.description).toBe('Before restoring Bracket.extrudo');
+    const version = await t.projects.loadVersion(t.id, kept?.number ?? 0);
+    expect(version.name).toBe('Bracket');
+    expect(marks(version)).toEqual(['mine']);
+    t.store.getState().undo();
+    expect(t.store.getState().doc.name).toBe('Bracket');
+    expect(t.design()).toEqual(['mine']);
+    expect(await t.close()).toMatchObject({ kind: 'written' });
+    const onDisk = readArchive(t.file().bytes).doc;
+    expect(onDisk.name).toBe('Bracket');
+    expect(marks(onDisk)).toEqual(['mine']);
+  });
+
+  it("2. a restored design that isn't the file's (this design's annotation counter was higher): one write, of the restored design, then none", async () => {
+    const t = await conflicted({ local: { annotationCounter: 7 } });
+    t.passThrottle();
+    t.load.run();
+    await loaded(t);
+    const written = t.file();
+    expect(written.modified).not.toBe(99_999);
+    const onDisk = readArchive(written.bytes).doc;
+    expect(onDisk.annotationCounter).toBe(7);
+    expect(onDisk.name).toBe('Theirs');
+    expect(marks(onDisk)).toEqual(['fromDisk']);
+    expect(sameDesign(onDisk, t.store.getState().doc)).toBe(true);
+    t.passThrottle();
+    t.timers.fire();
+    await writesDone(t);
+    expect(t.file()).toBe(written);
+    expect(await t.close()).toEqual({ kind: 'skipped' });
+    expect(t.file()).toBe(written);
+  });
+
+  it("2. it converges: a load of that file where the design's counter is not higher writes nothing", async () => {
+    const t = await conflicted({ local: { annotationCounter: 3 } });
+    t.folder.files.set('Bracket.extrudo', {
+      bytes: theirs({ annotationCounter: 7 }),
+      modified: 99_999,
+    });
+    const read = t.file();
+    t.passThrottle();
+    t.load.run();
+    await loaded(t);
+    expect(t.store.getState().doc.annotationCounter).toBe(7);
+    expect(await t.close()).toEqual({ kind: 'skipped' });
+    expect(t.file()).toBe(read);
   });
 
   it("1. a close during the load's store of the loaded design writes nothing", async () => {

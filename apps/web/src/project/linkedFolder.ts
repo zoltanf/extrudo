@@ -107,6 +107,27 @@ async function writable(folders: LinkedFolders): Promise<FolderLink> {
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+/**
+ * Whether two documents are the same design: equal in everything a document
+ * carries apart from its ID and `meta` (the dates, and the app version that
+ * saved it last: storage sets all three when it saves), whatever the order of
+ * their keys, and with a key that is absent the same as one that is
+ * undefined (ADR-0065, amendment of 2026-12-09).
+ */
+export function sameDesign(a: ExtrudoDocument, b: ExtrudoDocument): boolean {
+  const design = ({ id: _id, meta: _meta, ...rest }: ExtrudoDocument) => canonical(rest);
+  return design(a) === design(b);
+}
+
+/** JSON with every object's keys sorted (`JSON.stringify` drops undefined values). */
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) =>
+    v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)))
+      : v,
+  );
+}
+
 export function createLinkedProject(ctx: LinkedContext): LinkedProject {
   const id = ctx.store.getState().doc.id;
   let link: LinkedFile | undefined = ctx.link;
@@ -120,11 +141,13 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
   /** The project closed: a conflict toast's buttons no longer act on it. */
   let closed = false;
   /**
-   * The design Load from disk put in and the link it recorded: while the
-   * stored design (autosave's last save) and the link are both still these,
-   * the file holds the stored design, and nothing is owed to it
-   * (`LinkContext.holds`). A document is replaced, never changed in place, so
-   * an edit after the load is another one once autosave stores it.
+   * The design Load from disk put in and the link it recorded, kept only
+   * when that design is the file's (`sameDesign`): while the stored design
+   * (autosave's last save) and the link are both still these, the file holds
+   * the stored design, and nothing is owed to it (`LinkContext.holds`). A
+   * document is replaced, never changed in place, so a change after the load
+   * (an edit, or one the app makes itself) is another document once autosave
+   * stores it.
    */
   let loaded: { doc: ExtrudoDocument; link: LinkedFile } | undefined;
   /**
@@ -226,8 +249,10 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
    * Puts the file's document into the design, one undo step (ADR-0065 §3).
    * Exclusive: a write-back that comes meanwhile (the restore's own save among
    * them) waits until the link is on the loaded file (amendment of 2026-12-09).
-   * Once loaded, nothing is owed to the file until the design changes again:
-   * a load with no edit after it writes nothing.
+   * Once loaded, and the restored design being the file's, nothing is owed
+   * to the file until the stored design changes again, by an edit or by the
+   * app itself (body names after a recompute, a folded group opened at the
+   * marker): until then nothing is written.
    */
   const loadFromDisk = (): Promise<void> => sync.exclusive(loadNow);
   const loadNow = async (): Promise<void> => {
@@ -235,8 +260,10 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
     if (!current || !applies()) return;
     conflict = undefined;
     let read: { modified: number; sha256: string };
-    /** The design as the restore put it in, before any later edit. */
+    /** The design as the restore put it in, before any later change. */
     let doc: ExtrudoDocument;
+    /** Whether that design is the file's (`sameDesign`). */
+    let same: boolean;
     try {
       const { bytes, modified } = await readFile(current.file);
       // No write-back runs until the link is on the loaded file: this is an
@@ -260,6 +287,7 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       endBeforeRestore();
       await ctx.restore({ ...archive.doc, id }, current.file);
       doc = ctx.store.getState().doc;
+      same = sameDesign(doc, archive.doc);
     } catch (error) {
       ctx.notify('error', `Couldn't load ${current.file}: ${describeError(error)}`);
       return;
@@ -293,11 +321,13 @@ export function createLinkedProject(ctx: LinkedContext): LinkedProject {
       };
       await ctx.projects.link(id, next);
       link = next;
-      // The file is what the user chose: nothing is owed to it until autosave
-      // stores another design (the saves of the design as it was and the
-      // load's own store are owed nothing), so a load with no edit after it
-      // writes nothing.
-      loaded = { doc, link: next };
+      // The file is what the user chose: when the restored design is the
+      // file's, nothing is owed to it until autosave stores another design
+      // (the saves of the design as it was and the load's own store are owed
+      // nothing). When it is not (the restore never lowers the annotation
+      // counter, and it normalizes groups), the load's own save stays owed,
+      // so the file gets the design.
+      if (same) loaded = { doc, link: next };
     } catch (error) {
       // Loaded and stored, but still linked as before: the next write finds
       // the change again.
