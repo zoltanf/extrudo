@@ -1620,25 +1620,33 @@ design, so a link is recorded after its write and before the next one starts.
 `adopt` (only the link change), "Load from disk" and Overwrite's link change go
 through `LinkSync.exclusive`, never around it, and `fn` must not await a write
 of the same sync (it would wait for itself). **Owed** = a save since the last
-write built its archive (`dirty`, set by a `saved()` while a turn runs) or a
-throttled write waiting. When the queue empties, `dirty` is one save through
-the throttle. **The throttle counts from the last write attempt** (written,
-conflict or error: `attempt`), never from a check or `exclusive` work. A write
-clears `dirty` just before it builds the archive, cancels the waiting write,
-and checks the file against `ctx.link()` as it is when it starts.
-**`flush(unsaved)` (close) writes iff owed or `unsaved`** (`LinkedProject.close`
-passes autosave's status before its flush: the app unsubscribes first),
-cancels the waiting timer at once, and sets `closed`: later saves are skipped
-and arm nothing. A closed project's conflict buttons are unavailable and
-ignored (`applies`). **`loadNow` flushes autosave and saves the store's doc
-after `ctx.restore` and before recording the link**: the restore's version
-stored the old design, and any write after the stretch archives the stored
-one. **Overwrite** re-checks `closed` and `link === clickedOn` inside
-`exclusive`, then `writeNow()` (joins a queued write). A second `link(file)` for
-the file already linked is `skipped`. `openExternalFile` joins an open of the
-same path that is still on its way (`opening`). Not coordinated: two tabs, a
-design reopened during its close write; a hung step holds up every linked-file
-action of that design (no timeout).
+write built its archive (`dirty`, set by a `saved()` while a turn runs), a
+throttled write waiting, or a last write attempt that ended in an error
+(`failed`; never retried by itself, and a conflict is not owed). When the queue
+empties, `dirty` is one save through the throttle. **The throttle counts from
+the last write attempt** (written, conflict or error: `attempt`), never from a
+check or `exclusive` work. A write clears `dirty` just before it builds the
+archive, cancels the waiting write, and checks the file against `ctx.link()` as
+it is when it starts. **`flush(unsaved)` (close) writes iff owed or `unsaved`**
+(`LinkedProject.close` passes autosave's status before its flush, "error"
+included: the app unsubscribes first), cancels the waiting timer when it
+starts, and sets `closed`: later saves are skipped and arm nothing. A
+`written` outcome clears the conflict; a closed project's conflict buttons are
+unavailable and ignored (`applies`). **`loadNow` returns if closed after the
+read, and after `ctx.restore` stores the design through `Autosaver.store`**
+(the autosaver's serialized save, forced dirty, works disposed or in error,
+never forces the thumbnail) **before recording the link** (index, then
+memory); a failed store says "Loaded …, but couldn't store it …" and keeps the
+link. Never add a second writer (a direct `projects.save`) beside the
+autosaver, and never `flush()` there (it forces a thumbnail of a model not yet
+computed). **Overwrite** re-checks `closed` and `link === clickedOn` inside
+`exclusive`, writes the index before memory, says a failure, then `writeNow()`
+(joins a queued write). A second `link(file)` for the file already linked is
+`skipped`. `openExternalFile` joins an open of the same path that is still on
+its way (`opening`). Not coordinated: two tabs; a design reopened during its
+close write or a load (it can hold the old design with the link on the loaded
+file); a hung step holds up every linked-file action of that design (no
+timeout); `ProjectStore.save` can put an old link back in the index.
 **2026-10-29:** in the kernel's booleans (`finishBoolean`: fuse, cut, common, split) a **simplified** one runs **on copies of both inputs** (the face merge, `UnifySameDomain`, changed sub-shapes shared with the live body in place, safe input mode or not) and **checks the merged result, falling back to the plain boolean built again from the inputs** when the merge broke it (faces on one cylinder came out unorientable); **never `SetNonDestructive(true)`** on a boolean (a fillet after such a cut ran forever); the recompute engine's **`#checkSound`** refuses a feature whose fresh body fails `Kernel.isValid` or has no face ("The <feature> made a broken body …", "… an empty body …"), releases its handles and keeps the bodies before it, so **no evaluator ever gets a broken body** (a body read from a file is kept with a warning instead: `keepsBrokenBodies`, set only by the import feature); `Kernel.brokenSolidForTests` / the `test-broken`, `test-empty` and `test-broken-kept` features exist for those tests only. **2026-11-04 (#181):** after the merge, an open arc the merge rebuilt gets its input edge's circle back (same arc and direction, input 0 first) when all its faces are planar (`keepInputCircles`, between `SimplifyResult` and the validity check), so an extrude of several profiles is parametrized like its sketch and a later join merges its cylinders; never leave a merged arc on OCCT's new circle. **2026-11-06:** `finishBoolean` counts the overlaps a boolean **missed** (`missedOverlaps`: solids only, per solid of the tool that **met** the target in the pave filler's interference table; a suspect is a cut wall the result lacks, a fuse tool swallowed or left apart, an empty common; it counts only if a point 1e-2 mm inside the tool (not closer: near-coincident pockets leave micrometre slivers) classifies inside the target, outside for a swallowed one) and, when > 0, **builds the boolean once more with fuzzy value 1e-4** (`TOUCH`; 1e-6 and 1e-5 came out wrong or invalid); the retry is kept only if valid and missing fewer, and its history names the result. Operands with no contact, and tools that only touch, never retry; never detect it by volume (as slow as the boolean), by `IsDeleted` (false for untouched tool faces), by OCCT's alerts (none in the f3d case) or on the whole result (an extrude's compound tool hides a missed prism behind one that cut). **2026-11-10:** a **fuse** whose tool solid comes out as a solid of its own (`strandedTools`: a result solid made only of that tool solid's faces, the solid **met nothing** in the interference table — one that met along an edge or line stays apart at any fuzzy value — boxes within, exact distance ≤ `kTouch`) gets the same single retry; kept if valid and missing no more with fewer solids. **`kTouch` (facade, 1e-4) and `TOUCH` (`features/operation.ts`) must stay equal** (`join-gap.test.ts` joins at 0.9 × `TOUCH`); both retries use `kTouch`. Cut and common need nothing in that band (the tool is apart).
 
 ADR-0066 (P4-06, slice 1) added **drawings into a sketch**: `@extrudo/io`
