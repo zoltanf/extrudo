@@ -775,7 +775,7 @@ describe('(d) Load from disk: no older design written over the loaded file', () 
     expect(t.timers.count()).toBe(0);
   });
 
-  it('the thumbnail waits for the recompute: a save in its pending window takes none; the loaded design is taken once computed', async () => {
+  it('keeps what main does: the thumbnail waits for the recompute: a save in its pending window takes none; the loaded design is taken once computed', async () => {
     const t = await conflicted();
     const before = t.thumbnails.length;
     t.load.run();
@@ -793,7 +793,7 @@ describe('(d) Load from disk: no older design written over the loaded file', () 
     expect(t.thumbnails.slice(before)).toEqual([['fromDisk']]);
   });
 
-  it("one writer: an edit while the load's slow save of the loaded design runs is saved after it", async () => {
+  it("keeps what main does: one writer, an edit while the load's slow save of the loaded design runs is saved after it", async () => {
     const t = await conflicted();
     t.slowSave((doc) => marks(doc).join() === 'fromDisk');
     t.load.run();
