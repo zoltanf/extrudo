@@ -31,10 +31,10 @@ describe('a page going into the back/forward cache (ADR-0170 rule 10)', () => {
   it('puts the rescue copies, then stops writing, then lets its locks go', () => {
     const { target, fire, visible } = page();
     const order: string[] = [];
-    beforeLeaving(() => order.push(`rescue, writing ${pageWrites()}`));
+    beforeLeaving(() => order.push(`rescue, writing ${pageWrites()}`) > 0);
     watchLeaving(
       (first) => {
-        first();
+        if (!first()) return false;
         order.push(`let go, writing ${pageWrites()}`);
         return true;
       },
@@ -67,13 +67,37 @@ describe('a page going into the back/forward cache (ADR-0170 rule 10)', () => {
 
   it('does nothing in a page with no lock to let go: it writes on and does not reload', () => {
     const { target, fire, reload, visible } = page();
-    const rescue = vi.fn();
+    const rescue = vi.fn(() => true);
     beforeLeaving(rescue);
     watchLeaving(() => false, target, visible);
     fire('pagehide', true);
     fire('pageshow', true);
     expect(rescue).not.toHaveBeenCalled();
     expect(pageWrites()).toBe(true);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('does none of it when a rescue copy cannot be put: it writes on, keeps its locks, and does not reload', () => {
+    const { target, fire, reload, visible } = page();
+    const others = vi.fn(() => true);
+    beforeLeaving(others);
+    beforeLeaving(() => false);
+    const letGo = vi.fn();
+    watchLeaving(
+      (first) => {
+        if (!first()) return false;
+        letGo();
+        return true;
+      },
+      target,
+      visible,
+    );
+    fire('pagehide', true);
+    // Every copy was tried, none of the three steps taken.
+    expect(others).toHaveBeenCalledTimes(1);
+    expect(letGo).not.toHaveBeenCalled();
+    expect(pageWrites()).toBe(true);
+    fire('pageshow', true);
     expect(reload).not.toHaveBeenCalled();
   });
 });

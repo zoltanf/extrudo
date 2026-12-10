@@ -4,21 +4,27 @@
  * and a tab already waiting for one never gets it while the page sits there,
  * so the page lets go on the way in, in this order: every editing page puts
  * its rescue copy (`beforeLeaving`); then the page stops writing
- * (`pageWrites()` turns false, and the storage, the linked folder and the
- * rescue store write nothing more, a write half-way included); then its locks
- * go. What it had not stored is in the rescue copy, which the next tab to edit
- * the design puts in first. A page that let go never goes on as if it edited:
- * whatever brings it back (`pageshow`, or turning visible without one) reloads it.
+ * (`pageWrites()` turns false: the storage, the linked folder and the rescue
+ * store start no write and land none still open at their next step); then
+ * its locks go. What it had not stored is in the rescue copy, which the next
+ * tab to edit the design puts in first. If any copy could not be put, the page
+ * does none of this: it keeps writing and keeps its locks, as a cached page
+ * did before. A page that let go never goes on as if it edited: whatever
+ * brings it back (`pageshow`, or turning visible without one) reloads it.
  */
 
-const rescuers = new Set<() => void>();
+const rescuers = new Set<() => boolean>();
 let writing = true;
 
 /** Whether this page still writes anything (false once it let go on the way into the cache). */
 export const pageWrites = (): boolean => writing;
 
-/** `rescue` puts an editing page's rescue copy; it runs before the page lets go. */
-export function beforeLeaving(rescue: () => void): () => void {
+/**
+ * `rescue` puts an editing page's rescue copy if it has anything unsaved, and
+ * says whether what it has is safe (false: the copy could not be put); it runs
+ * before the page lets go.
+ */
+export function beforeLeaving(rescue: () => boolean): () => void {
   rescuers.add(rescue);
   return () => void rescuers.delete(rescue);
 }
@@ -28,7 +34,7 @@ export function beforeLeaving(rescue: () => void): () => void {
  * way into the back/forward cache, and reload whenever it comes back from that.
  */
 export function watchLeaving(
-  leave: (first: () => void) => boolean,
+  leave: (first: () => boolean) => boolean,
   target: Pick<Window, 'addEventListener'> & { reload(): void } = {
     addEventListener: (...args: Parameters<Window['addEventListener']>) =>
       window.addEventListener(...args),
@@ -41,8 +47,10 @@ export function watchLeaving(
   target.addEventListener('pagehide', (event) => {
     if (!(event as PageTransitionEvent).persisted || left) return;
     left = leave(() => {
-      for (const rescue of rescuers) rescue();
-      writing = false;
+      // Every copy is tried; one that failed keeps the page as it is.
+      const safe = [...rescuers].map((rescue) => rescue()).every(Boolean);
+      if (safe) writing = false;
+      return safe;
     });
   });
   const back = () => {

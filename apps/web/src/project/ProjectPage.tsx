@@ -416,9 +416,9 @@ function useAutosave(
       thumbnailReady: () => buttons === 0 && modelSettled(model.getState()),
     });
     setAutosave(autosaver);
-    const rescue = () => {
-      if (autosaver.getState().status !== 'saved') platform.rescue.put(store.getState().doc);
-    };
+    /** Puts the copy if anything is unsaved; false when it could not (storage full). */
+    const rescue = () =>
+      autosaver.getState().status === 'saved' || platform.rescue.put(store.getState().doc);
     // Not unsubscribed: the last save after closing clears the copy too.
     autosaver.subscribe((s) => {
       if (s.status === 'saved') platform.rescue.clear(store.getState().doc.id);

@@ -164,10 +164,11 @@ export interface EditingTabs {
   /**
    * The page goes into the back/forward cache: if any page of the tab holds
    * or waits for a lock, `first` runs (the rescue copies, then the page stops
-   * writing), then every lock of the tab goes and every page stops waiting,
-   * tails or not. True when there was any: the page must reload when it comes back.
+   * writing), then, unless it said false, every lock of the tab goes and every
+   * page stops waiting, tails or not. True when they went: the page must
+   * reload when it comes back.
    */
-  leave(first?: () => void): boolean;
+  leave(first?: () => boolean): boolean;
 }
 
 /** What the asking tab says when a take-over is refused (a toast; it stays read-only). */
@@ -335,7 +336,7 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
   return {
     leave(first) {
       if (seats.size === 0 && held.size === 0) return false;
-      first?.();
+      if (first && !first()) return false;
       for (const stop of [...seats]) stop();
       for (const [id, holding] of [...held]) {
         holding.gone = true;

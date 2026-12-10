@@ -677,7 +677,11 @@ describe('editing tab (ADR-0170)', () => {
     await run(5);
     // What it does first (the rescue copies, then no more writes) runs while it still holds the lock.
     const held: (number | undefined)[] = [];
-    expect(first.tabs.leave(() => held.push(manager.holder(LOCK)))).toBe(true);
+    // A copy that could not be put: the tab keeps its lock.
+    expect(first.tabs.leave(() => false)).toBe(false);
+    await run(5);
+    expect(manager.holder(LOCK)).toBe(first.locks.client);
+    expect(first.tabs.leave(() => held.push(manager.holder(LOCK)) > 0)).toBe(true);
     expect(held).toEqual([first.locks.client]);
     await run(5);
     expect(two.getState().role).toBe('closed');

@@ -110,7 +110,11 @@ export function opfsFiles(
     },
     async write(path, data) {
       const { folders, name } = split(path);
-      const handle = await (await folder(folders, true)).getFileHandle(name, { create: true });
+      // Before the handle: making it creates the folders and the file.
+      if (!writes()) throw new WritesStoppedError();
+      const parent = await folder(folders, true);
+      if (!writes()) throw new WritesStoppedError();
+      const handle = await parent.getFileHandle(name, { create: true });
       const writable = await handle.createWritable();
       try {
         await writable.write(data as Uint8Array<ArrayBuffer>);

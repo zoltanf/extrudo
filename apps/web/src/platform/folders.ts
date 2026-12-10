@@ -143,6 +143,8 @@ function linkOf(handle: PermittedHandle): FolderLink {
       return readFile(handle);
     },
     async write(name, bytes) {
+      // Before the handle: making it creates the file.
+      if (!pageWrites()) throw new WritesStoppedError();
       const handle = await fileHandle(name, true);
       if (!handle) throw new LinkedFileError(`Couldn't write ${name} in ${dir.name}.`);
       if (!pageWrites()) throw new WritesStoppedError();
