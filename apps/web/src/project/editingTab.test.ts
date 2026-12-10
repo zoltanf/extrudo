@@ -13,8 +13,14 @@ const ID = 'p1' as ProjectId;
 const LOCK = `extrudo-editing:${ID}`;
 const ANSWER_MS = 60;
 const OPEN_MS = 40;
+const HAND_OVER_MS = 200;
 /** Lets timers up to `ms` from now run, with every promise they lead to. */
 const run = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+/** What `promise` settles to once timers up to `ms` from now have run. */
+async function after<T>(promise: Promise<T>, ms = 20): Promise<T> {
+  await run(ms);
+  return promise;
+}
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -31,7 +37,14 @@ function browser() {
   const open = (tails: () => Promise<unknown> = async () => {}) => {
     const locks = manager.tab();
     const channel = hub.channel();
-    const tabs = createEditingTabs({ locks, channel, tails, answerMs: ANSWER_MS, openMs: OPEN_MS });
+    const tabs = createEditingTabs({
+      locks,
+      channel,
+      tails,
+      answerMs: ANSWER_MS,
+      openMs: OPEN_MS,
+      handOverMs: HAND_OVER_MS,
+    });
     /** The tab's document goes (closed, reloaded, crashed): its locks and its messages. */
     const crash = () => {
       locks.crash();
@@ -300,7 +313,7 @@ describe('editing tab (ADR-0170)', () => {
     await run(OPEN_MS);
     const asked = two.takeOver();
     expect(two.getState().asking).toBe(true);
-    await run(10_000);
+    await run(HAND_OVER_MS - 20);
     // The editing tab turned read-only, but its last save still runs: the
     // asker waits (and never two tabs edit).
     expect(one.getState().role).toBe('elsewhere');
@@ -455,6 +468,177 @@ describe('editing tab (ADR-0170)', () => {
     expect(manager.holder(LOCK)).toBe(second.locks.client);
   });
 
+  it('keeps nothing of a request once it ended: a "handing over" that comes after the lock changes nothing later', async () => {
+    const { open, hub } = browser();
+    const answer = gate();
+    const first = open();
+    const one = handsOver(first.tabs, async () => {
+      await answer.done;
+      return 'stored';
+    });
+    const second = open();
+    let refuse = false;
+    const two = handsOver(second.tabs, async () => (refuse ? 'cannot-save' : 'stored'));
+    await one.claim();
+    void two.claim();
+    await run(OPEN_MS);
+    const asked = two.takeOver();
+    await run(1);
+    // The answer is on its way when the lock comes: the grant lands first.
+    hub.hold();
+    answer.end();
+    await run(5);
+    expect(await asked).toBe('granted');
+    expect(two.getState()).toEqual({ role: 'editing', asking: false });
+    hub.release();
+    await run(5);
+    // A third tab takes the design over from it, and the second waits read-only.
+    const third = open();
+    const three = handsOver(third.tabs, async () => (refuse ? 'cannot-save' : 'stored'));
+    void three.claim();
+    await run(5);
+    expect(await after(three.takeOver())).toBe('granted');
+    await run(5);
+    expect(two.getState()).toEqual({ role: 'elsewhere', asking: false });
+    // A refused take-over leaves its button usable.
+    refuse = true;
+    expect(await after(two.takeOver())).toBe('cannot-save');
+    expect(two.getState()).toEqual({ role: 'elsewhere', asking: false });
+    // The third tab goes: the second is told, and edits only when asked.
+    third.crash();
+    await run(5);
+    expect(two.getState()).toEqual({ role: 'closed', asking: false });
+    // And it lets an opening tab in rather than keeping the lock.
+    const fourth = open().tabs.seat(ID).claim();
+    await run(OPEN_MS / 2);
+    expect(await fourth).toBe(true);
+    expect(two.getState().role).toBe('elsewhere');
+  });
+
+  it('honours an ask that lands while a waiting tab is still deciding to keep the lock it was granted', async () => {
+    const { open, manager } = browser();
+    const first = open();
+    await first.tabs.seat(ID).claim();
+    const second = open();
+    const two = second.tabs.seat(ID);
+    void two.claim();
+    await run(OPEN_MS);
+    // The editing tab reloads: the waiting tab is granted the lock and asks
+    // whether anyone asks for it, and the answer is slow.
+    manager.holdQueries();
+    first.crash();
+    await run(0);
+    // Meanwhile the reloaded tab opens the design and asks.
+    const reloaded = open();
+    const back = reloaded.tabs.seat(ID);
+    let answer: boolean | undefined;
+    void back.claim().then((editing) => {
+      answer = editing;
+    });
+    await run(1);
+    // The query answers what it saw before that ask: the waiting tab keeps the lock, then honours the ask.
+    manager.releaseQueries();
+    await run(OPEN_MS / 2);
+    expect(answer).toBe(true);
+    expect(back.getState().role).toBe('editing');
+    expect(manager.holder(LOCK)).toBe(reloaded.locks.client);
+    expect(two.getState().role).toBe('elsewhere');
+  });
+
+  it('answers an ask that came while a lock grant was still on its way, in either order', async () => {
+    const { open, manager } = browser();
+    const first = open();
+    await first.tabs.seat(ID).claim();
+    const two = open().tabs.seat(ID);
+    void two.claim();
+    await run(OPEN_MS);
+    // The editing tab goes; the grant to the waiting tab is held back, and an opening tab asks first.
+    manager.holdGrants();
+    first.crash();
+    const third = open();
+    const opened = third.tabs.seat(ID).claim();
+    await run(1);
+    manager.releaseGrants();
+    await run(OPEN_MS / 2);
+    expect(await opened).toBe(true);
+    expect(manager.holder(LOCK)).toBe(third.locks.client);
+    expect(two.getState().role).toBe('elsewhere');
+  });
+
+  it('a take-over that ended with no answer, then handed over late, with a third tab waiting: the asker edits, busy only so long', async () => {
+    const { open, hub, manager } = browser();
+    const tail = gate();
+    const first = open(() => tail.done);
+    const one = handsOver(first.tabs);
+    await one.claim();
+    // A third tab waited longer than the asker: it is ahead in the lock's queue.
+    const three = open().tabs.seat(ID);
+    void three.claim();
+    await run(OPEN_MS);
+    const second = open();
+    const two = second.tabs.seat(ID);
+    void two.claim();
+    await run(OPEN_MS);
+    hub.delay(40);
+    const asked = two.takeOver();
+    await run(ANSWER_MS);
+    expect(await asked).toBe('no-answer');
+    await run(30);
+    // The late answer: the asker waits for the lock again, busy.
+    expect(one.getState().role).toBe('elsewhere');
+    expect(two.getState()).toEqual({ role: 'elsewhere', asking: true });
+    tail.end();
+    await run(100);
+    // Not the tab ahead in the queue: the asker gets it, and every notice is true.
+    expect(two.getState()).toEqual({ role: 'editing', asking: false });
+    expect(manager.holder(LOCK)).toBe(second.locks.client);
+    expect(three.getState().role).toBe('elsewhere');
+    expect(one.getState().role).toBe('elsewhere');
+  });
+
+  it('stops waiting for a hand-over after its bound: the button is busy only so long', async () => {
+    const { open, manager } = browser();
+    const tail = gate();
+    const first = open(() => tail.done);
+    const one = handsOver(first.tabs);
+    await one.claim();
+    const second = open();
+    const two = second.tabs.seat(ID);
+    void two.claim();
+    await run(OPEN_MS);
+    let result: string | undefined;
+    void two.takeOver().then((r) => {
+      result = r;
+    });
+    await run(HAND_OVER_MS - 10);
+    expect(result).toBeUndefined();
+    expect(two.getState().asking).toBe(true);
+    await run(20);
+    expect(result).toBe('still-saving');
+    expect(two.getState()).toEqual({ role: 'elsewhere', asking: false });
+    // A late answer after a "no answer" also waits only what is left of the bound.
+    tail.end();
+    await run(5);
+    expect(manager.holder(LOCK)).toBe(second.locks.client);
+    expect(two.getState()).toEqual({ role: 'closed', asking: false });
+  });
+
+  it("bounds a late answer's wait too", async () => {
+    const { open, hub } = browser();
+    const tail = gate();
+    const one = handsOver(open(() => tail.done).tabs);
+    await one.claim();
+    const two = open().tabs.seat(ID);
+    void two.claim();
+    await run(OPEN_MS);
+    hub.delay(40);
+    void two.takeOver();
+    await run(ANSWER_MS + 30);
+    expect(two.getState().asking).toBe(true);
+    await run(HAND_OVER_MS);
+    expect(two.getState()).toEqual({ role: 'elsewhere', asking: false });
+  });
+
   it('does not reuse a handed-over lock in the tab that handed it over', async () => {
     const { open } = browser();
     const tail = gate();
@@ -491,11 +675,17 @@ describe('editing tab (ADR-0170)', () => {
     // Its last save still runs, but a cached page runs nothing: the lock goes now.
     one.close();
     await run(5);
-    expect(first.tabs.leave()).toBe(true);
+    // What it does first (the rescue copies, then no more writes) runs while it still holds the lock.
+    const held: (number | undefined)[] = [];
+    expect(first.tabs.leave(() => held.push(manager.holder(LOCK)))).toBe(true);
+    expect(held).toEqual([first.locks.client]);
     await run(5);
     expect(two.getState().role).toBe('closed');
     expect(manager.holder(LOCK)).toBe(second.locks.client);
-    expect(open().tabs.leave()).toBe(false);
+    // A tab with nothing to let go does nothing first.
+    const nothing = vi.fn();
+    expect(open().tabs.leave(nothing)).toBe(false);
+    expect(nothing).not.toHaveBeenCalled();
   });
 
   it('runs the start-up recovery of a design only while no tab holds it', async () => {

@@ -86,6 +86,11 @@ export type TakeOver =
   | 'cannot-save'
   /** No answer in time (a frozen background tab, a lost message): nothing changed here. */
   | 'no-answer'
+  /**
+   * The editing tab handed over, but what it still stores (its last save, its
+   * linked write) took longer than `HAND_OVER_WAIT_MS`: this page stops waiting.
+   */
+  | 'still-saving'
   /** Nothing to take over (this page edits, or holds the lock), or it went away. */
   | 'none';
 
@@ -110,7 +115,8 @@ export interface EditingSeat extends StoreApi<SeatState> {
   editHere(): boolean;
   /**
    * In `elsewhere`: asks the holder to hand over. When it does, the role
-   * turns `editing` once the lock is here, also after a late answer.
+   * turns `editing` once the lock is here. `asking` is true from the call
+   * until the request ends: at most `answerMs` plus `HAND_OVER_WAIT_MS`.
    */
   takeOver(): Promise<TakeOver>;
   /** Back from `editing` to `closed`: loading the design to edit it failed. */
@@ -148,11 +154,12 @@ export interface EditingTabs {
    */
   ifFree(id: ProjectId, work: () => Promise<void>): Promise<boolean>;
   /**
-   * The page goes into the back/forward cache: every lock of the tab goes
-   * now and every page stops waiting, tails or not (a cached page runs
-   * nothing). True when there was any; the page reloads when it comes back.
+   * The page goes into the back/forward cache: if any page of the tab holds
+   * or waits for a lock, `first` runs (the rescue copies, then the page stops
+   * writing), then every lock of the tab goes and every page stops waiting,
+   * tails or not. True when there was any: the page must reload when it comes back.
    */
-  leave(): boolean;
+  leave(first?: () => void): boolean;
 }
 
 /** What the asking tab says when a take-over is refused (a toast; it stays read-only). */
@@ -160,6 +167,7 @@ export const TAKE_OVER_REFUSED = {
   'cannot-save':
     "The other tab can't save its changes right now, so it keeps editing. This tab stays read-only.",
   'no-answer': "The other tab didn't answer. This tab stays read-only.",
+  'still-saving': 'The other tab is still saving its changes. This tab stays read-only.',
 } as const;
 
 /**
@@ -170,10 +178,19 @@ export const TAKE_OVER_REFUSED = {
 export const TAKE_OVER_ANSWER_MS = 3000;
 /**
  * How long a page opening a design held by another tab waits to hear whether
- * that tab edits it (then it opens read-only at once) or not (then the lock
- * comes): only a tab that can't answer (frozen, gone mid-message) costs it.
+ * that tab edits it (then it opens read-only at once) or holds it without
+ * editing (then the lock comes). Nobody answers when the holder is frozen or
+ * gone mid-message, and when it holds the lock for something else: the
+ * stores of a page it left (`tails`), its own take-over on its way, or the
+ * start-up recovery. Then the page opens read-only after this.
  */
 export const OPEN_ANSWER_MS = 1500;
+/**
+ * How long a page that was answered "handing over" waits for the lock: what
+ * the other tab still stores (its last save, its linked write) may take long,
+ * and the asking page's button stays busy only this long.
+ */
+export const HAND_OVER_WAIT_MS = 10_000;
 const TAKE_OVER_MARGIN_MS = 500;
 /** A waiting page that let the lock go for another tab's request queues again after this. */
 const YIELD_MS = 50;
@@ -183,6 +200,16 @@ const lockName = (id: string) => `extrudo-editing:${id}`;
 const askName = (id: string) => `extrudo-editing-ask:${id}`;
 const randomId = () => Math.random().toString(36).slice(2);
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+type Ask = Extract<TabMessage, { type: 'ask' }>;
+/** How a request of a page ended. */
+type Ended = Exclude<TakeOver, 'none'> | 'editing' | 'none';
+interface Request {
+  req: string;
+  end(result: Ended): void;
+  /** "Handing over" came: from now on it waits for the lock, `HAND_OVER_WAIT_MS` at most. */
+  answered(): void;
+}
 
 /** The tab's hold on a design's lock, shared by the pages of the tab. */
 interface Holding {
@@ -210,6 +237,7 @@ export interface EditingTabsOptions {
   tabId?: string;
   answerMs?: number;
   openMs?: number;
+  handOverMs?: number;
 }
 
 export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
@@ -217,6 +245,7 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
   const tabId = options.tabId ?? randomId();
   const answerMs = options.answerMs ?? TAKE_OVER_ANSWER_MS;
   const openMs = options.openMs ?? OPEN_ANSWER_MS;
+  const handOverMs = options.handOverMs ?? HAND_OVER_WAIT_MS;
   const held = new Map<string, Holding>();
   const claiming = new Map<string, Promise<Holding | undefined>>();
   /** How each live seat stops when the page goes into the back/forward cache. */
@@ -296,15 +325,16 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
   };
 
   return {
-    leave() {
-      const any = seats.size > 0 || held.size > 0;
+    leave(first) {
+      if (seats.size === 0 && held.size === 0) return false;
+      first?.();
       for (const stop of [...seats]) stop();
       for (const [id, holding] of [...held]) {
         holding.gone = true;
         held.delete(id);
         holding.letGo();
       }
-      return any;
+      return true;
     },
     async ifFree(id, work) {
       return locks.request(lockName(id), { ifAvailable: true }, async (lock) => {
@@ -318,16 +348,24 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
       let holding: Holding | undefined;
       let closed = false;
       let watching: AbortController | undefined;
-      /** This page's request on its way: its id, how it ends, and "an answer came". */
-      let asking:
-        | { req: string; end(result: TakeOver | 'editing'): void; answered(): void }
-        | undefined;
-      /** Ids of this page's requests. */
-      const mine = new Set<string>();
-      /** Requests answered "handing over": the lock comes, and makes this page the editing one. */
-      const promised = new Set<string>();
-      /** Other tabs' requests heard, until they stop waiting. */
-      const heard = new Map<string, number>();
+      /**
+       * This page's request on its way, from its ask to its end (granted,
+       * refused, no answer, waited too long). Nothing of it outlives its end:
+       * an answer to a request that ended counts for nothing, but for `gaveUp`.
+       */
+      let request: Request | undefined;
+      /**
+       * The last take-over that ended with no answer, until `HAND_OVER_WAIT_MS`
+       * after: its "handing over", if it still comes, has the editing tab hand
+       * over, so this page waits for the lock again, for what is left of that.
+       */
+      let gaveUp: { req: string; until: number } | undefined;
+      /**
+       * Other tabs' requests heard and not answered yet, until they stop
+       * waiting. Once answered (by any tab) a request is dropped: an asker
+       * that then waits for the lock holds the ask lock, which `othersAsk` sees.
+       */
+      const heard = new Map<string, Ask>();
       let handler: TakeOverHandler | undefined;
       let handing = false;
 
@@ -335,24 +373,70 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
         h.users++;
         holding = h;
       };
-      const reply = (type: 'handing-over' | 'cannot-save' | 'editing', to: TabMessage) => {
-        if (to.type === 'ask') channel.post({ type, id, to: to.from, req: to.req });
+      const reply = (type: 'handing-over' | 'cannot-save' | 'editing', to: Ask) => {
+        channel.post({ type, id, to: to.from, req: to.req });
       };
-      /** Whether the lock, granted now, is this page's to edit with. */
-      const forMe = () => !!asking || promised.size > 0;
+      /** Whether the lock, granted now, is this page's to edit with: it asks for it. */
+      const forMe = () => !!request;
+      const openAsks = () => {
+        const now = Date.now();
+        for (const [req, message] of heard) if (message.until < now) heard.delete(req);
+        return [...heard.values()];
+      };
       /** Whether another tab asks for the lock now: then a waiting page lets it go. */
       const othersAsk = async () => {
-        const now = Date.now();
-        for (const [req, until] of heard) if (until < now) heard.delete(req);
-        if (heard.size > 0) return true;
+        if (openAsks().length > 0) return true;
         const { held: locked = [] } = await locks.query();
         return locked.some((lock) => lock.name === askName(id));
       };
       /** The lock is here and this page edits with it. */
       const granted = () => {
-        promised.clear();
+        gaveUp = undefined;
         state.setState({ role: 'editing', asking: false });
-        asking?.end('granted');
+        request?.end('granted');
+        honour();
+      };
+
+      /** Runs the editing page's hand-over for a take-over still in time. */
+      const handOverTo = (message: Ask) => {
+        const run = handler;
+        if (!run) return;
+        // Heard too late (a tab the browser froze, woken): the asker gave up.
+        const inTime = () => Date.now() <= message.until;
+        if (!inTime()) return;
+        handing = true;
+        void run({ inTime, accept: () => reply('handing-over', message) })
+          .catch((): HandOver => 'kept')
+          .then((result) => {
+            handing = false;
+            if (result === 'cannot-save') reply('cannot-save', message);
+            honour();
+          });
+      };
+
+      /**
+       * Answers what other tabs ask and this page has not answered yet, as its
+       * role is now: on every ask, and after every change of role (a grant, so
+       * an ask that came while the lock was being granted is not lost).
+       */
+      const honour = () => {
+        if (closed) return;
+        for (const message of openAsks()) {
+          const { role } = state.getState();
+          if (role === 'closed' && holding) {
+            heard.delete(message.req);
+            yieldTo(message);
+            return;
+          }
+          if (role !== 'editing') return;
+          if (!message.takeOver) {
+            heard.delete(message.req);
+            reply('editing', message);
+          } else if (handler && !handing) {
+            heard.delete(message.req);
+            handOverTo(message);
+          }
+        }
       };
 
       /** Waits in the lock's queue while this page is read-only. */
@@ -380,14 +464,17 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
             watching = undefined;
             use(got);
             if (forMe()) granted();
-            else state.setState({ role: 'closed' });
+            else {
+              state.setState({ role: 'closed' });
+              honour();
+            }
             return;
           }
         })();
       };
 
       /** Holding the lock without editing (`closed`): another tab asked, so it goes at once. */
-      const yieldTo = (message: TabMessage) => {
+      const yieldTo = (message: Ask) => {
         const h = holding;
         if (!h) return;
         holding = undefined;
@@ -400,11 +487,42 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
       };
 
       /**
-       * Asks for the lock (`takeOver`: "Edit here instead"; else opening) and
-       * waits up to `bound` for an answer, the wait for the ask lock included.
-       * "Handing over" ends the bound: then it waits for the lock.
+       * A request of this page, from now until it ends: an answer is awaited
+       * for `ms`, then, once "handing over" came, the lock for `handOverMs`;
+       * `waiting`: answered already, the lock is awaited for `ms`. Resolves
+       * with how it ended.
        */
-      const ask = (takeOver: boolean, bound: number): Promise<TakeOver | 'editing'> => {
+      const begin = (req: string, ms: number, takeOver: boolean, waiting = false) =>
+        new Promise<Ended>((resolve) => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const current: Request = {
+            req,
+            end(result) {
+              clearTimeout(timer);
+              if (request !== current) return;
+              request = undefined;
+              if (takeOver && result === 'no-answer') {
+                gaveUp = { req, until: Date.now() + handOverMs };
+              }
+              resolve(result);
+            },
+            answered() {
+              clearTimeout(timer);
+              timer = setTimeout(() => current.end('still-saving'), handOverMs);
+            },
+          };
+          request = current;
+          timer = waiting
+            ? setTimeout(() => current.end('still-saving'), ms)
+            : setTimeout(() => current.end('no-answer'), ms);
+        });
+
+      /**
+       * Asks for the lock (`takeOver`: "Edit here instead"; else opening),
+       * holding the ask lock, which a waiting tab granted the lock meanwhile
+       * sees and lets it go for. The wait for the ask lock counts in `bound`.
+       */
+      const ask = (takeOver: boolean, bound: number): Promise<Ended | 'none'> => {
         const started = Date.now();
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), bound);
@@ -412,89 +530,85 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
           .request(askName(id), { signal: controller.signal }, () => {
             clearTimeout(timer);
             const role = state.getState().role;
-            if (closed || (role !== 'elsewhere' && role !== 'pending')) return 'none' as const;
+            if (closed || request || (role !== 'elsewhere' && role !== 'pending')) {
+              return 'none' as const;
+            }
             const left = Math.max(0, started + bound - Date.now());
-            return new Promise<TakeOver | 'editing'>((resolve) => {
-              const req = randomId();
-              mine.add(req);
-              let wait: ReturnType<typeof setTimeout> | undefined;
-              const current = {
-                req,
-                end: (result: TakeOver | 'editing') => {
-                  clearTimeout(wait);
-                  if (asking === current) asking = undefined;
-                  resolve(result);
-                },
-                answered: () => clearTimeout(wait),
-              };
-              asking = current;
-              wait = setTimeout(() => current.end('no-answer'), left);
-              const margin = Math.min(TAKE_OVER_MARGIN_MS, left / 4);
-              channel.post({
-                type: 'ask',
-                id,
-                from: tabId,
-                req,
-                until: Date.now() + left - margin,
-                takeOver,
-              });
+            const req = randomId();
+            const ended = begin(req, left, takeOver);
+            const margin = Math.min(TAKE_OVER_MARGIN_MS, left / 4);
+            channel.post({
+              type: 'ask',
+              id,
+              from: tabId,
+              req,
+              until: Date.now() + left - margin,
+              takeOver,
             });
+            return ended;
           })
           .catch(() => 'no-answer' as const)
           .finally(() => clearTimeout(timer));
+      };
+
+      /**
+       * A take-over's "handing over" came after this page gave up on it: the
+       * editing tab handed over all the same. Waits for the lock (holding the
+       * ask lock if it is free) until `until`, busy meanwhile.
+       */
+      const resume = (req: string, until: number) => {
+        state.setState({ asking: true });
+        void locks.request(askName(id), { ifAvailable: true }, async () => {
+          if (closed || request || state.getState().role !== 'elsewhere') {
+            if (!closed && !request) state.setState({ asking: false });
+            return;
+          }
+          const result = await begin(req, Math.max(0, until - Date.now()), false, true);
+          if (result !== 'granted' && !closed) state.setState({ asking: false });
+        });
       };
 
       const stopListening = channel.listen((message) => {
         if (message.id !== id || closed) return;
         if (message.type === 'ask') {
           if (message.from === tabId) return;
-          heard.set(message.req, message.until);
-          const { role } = state.getState();
-          if (role === 'closed' && holding) {
-            yieldTo(message);
-            return;
-          }
-          if (role !== 'editing') return;
-          if (!message.takeOver) {
-            reply('editing', message);
-            return;
-          }
-          if (!handler || handing) return;
-          // Heard too late (a tab the browser froze, woken): the asker gave up.
-          const inTime = () => Date.now() <= message.until;
-          if (!inTime()) return;
-          const run = handler;
-          handing = true;
-          void run({ inTime, accept: () => reply('handing-over', message) })
-            .catch((): HandOver => 'kept')
-            .then((result) => {
-              handing = false;
-              if (result === 'cannot-save') reply('cannot-save', message);
-            });
+          heard.set(message.req, message);
+          honour();
           return;
         }
-        if (message.to !== tabId || !mine.has(message.req)) return;
+        // Another tab answered it: no longer this page's to answer.
+        heard.delete(message.req);
+        if (message.to !== tabId) return;
+        const current = request?.req === message.req ? request : undefined;
         if (message.type === 'handing-over') {
-          promised.add(message.req);
-          if (asking?.req === message.req) asking.answered();
-          // A late answer: the lock still comes, and makes this page the editing one.
-          else if (state.getState().role === 'closed' && holding) granted();
-          else if (state.getState().role === 'elsewhere') state.setState({ asking: true });
+          if (current) {
+            current.answered();
+            return;
+          }
+          const late = gaveUp?.req === message.req ? gaveUp : undefined;
+          if (!late || Date.now() > late.until) return;
+          gaveUp = undefined;
+          const { role } = state.getState();
+          if (role === 'closed' && holding) granted();
+          else if (role === 'elsewhere') resume(late.req, late.until);
           return;
         }
-        if (asking?.req !== message.req) return;
-        asking.end(message.type === 'cannot-save' ? 'cannot-save' : 'editing');
+        current?.end(message.type === 'cannot-save' ? 'cannot-save' : 'editing');
       });
 
-      /** The page went into the back/forward cache: it does nothing more (the tab lets go). */
-      const stop = () => {
+      /** Ends everything of this page: a request, waiting, the take-over handler. */
+      const end = () => {
         closed = true;
         stopListening();
         watching?.abort();
         watching = undefined;
-        asking?.end('none');
-        promised.clear();
+        request?.end('none');
+        gaveUp = undefined;
         handler = undefined;
+      };
+      /** The page went into the back/forward cache: it does nothing more (the tab lets go). */
+      const stop = () => {
+        end();
         holding = undefined;
         seats.delete(stop);
       };
@@ -511,6 +625,7 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
               return true;
             }
             state.setState({ role: 'editing' });
+            honour();
             return true;
           }
           if (closed) return false;
@@ -524,6 +639,7 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
           // Granted while asking began: nobody edits, and this page opens the design.
           if (role === 'closed' && holding) {
             state.setState({ role: 'editing' });
+            honour();
             return true;
           }
           if (role === 'pending') state.setState({ role: 'elsewhere' });
@@ -531,24 +647,31 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
         },
         editHere() {
           if (state.getState().role !== 'closed' || !holding) return false;
+          gaveUp = undefined;
           state.setState({ role: 'editing' });
+          honour();
           return true;
         },
         async takeOver(): Promise<TakeOver> {
-          if (state.getState().role !== 'elsewhere' || asking || closed) return 'none';
-          state.setState({ asking: true });
-          try {
-            const result = await ask(true, answerMs);
-            return result === 'editing' ? 'no-answer' : result;
-          } finally {
-            if (promised.size === 0 && !closed) state.setState({ asking: false });
+          if (state.getState().role !== 'elsewhere' || state.getState().asking || closed) {
+            return 'none';
           }
+          gaveUp = undefined;
+          state.setState({ asking: true });
+          const result = await ask(true, answerMs);
+          if (result !== 'granted' && !closed) state.setState({ asking: false });
+          return result === 'editing' ? 'no-answer' : result;
         },
         back() {
-          if (state.getState().role === 'editing' && holding) state.setState({ role: 'closed' });
+          if (state.getState().role === 'editing' && holding) {
+            state.setState({ role: 'closed' });
+            honour();
+          }
         },
         onTakeOver(next: TakeOverHandler) {
           handler = next;
+          // A take-over that came while the page was still loading is answered now.
+          honour();
           return () => {
             if (handler === next) handler = undefined;
           };
@@ -559,6 +682,7 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
           h.promised = true;
           holding = undefined;
           handler = undefined;
+          gaveUp = undefined;
           state.setState({ role: 'elsewhere', asking: false });
           release(id, h);
           watch();
@@ -566,13 +690,7 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
         close() {
           if (closed) return;
           seats.delete(stop);
-          closed = true;
-          stopListening();
-          watching?.abort();
-          watching = undefined;
-          asking?.end('none');
-          promised.clear();
-          handler = undefined;
+          end();
           if (holding) {
             const h = holding;
             holding = undefined;

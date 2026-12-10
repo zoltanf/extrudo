@@ -6,6 +6,12 @@
  * spec's "grantable", a request is granted at once only when nobody holds the
  * lock and nobody waits for it: `ifAvailable` answers null behind a queued
  * request too, and a request with an aborted signal is rejected.
+ *
+ * Between tabs, a lock grant and a message have no order: a test can hold
+ * grants (`holdGrants`) or messages (`hold`) back and let them go in the order
+ * it needs, and hold `query` answers back (`holdQueries`, each answering what
+ * was held when it was asked), so another tab's message lands while a tab is
+ * still deciding whether to keep a lock it was granted.
  */
 import type { TabChannel, TabLocks, TabMessage } from './editingTab';
 
@@ -19,9 +25,15 @@ export function fakeLockManager() {
   const queues = new Map<string, Waiter[]>();
   const dead = new Set<number>();
   let nextClient = 1;
+  let grantsHeld: string[] | undefined;
+  let queriesHeld: (() => void)[] | undefined;
 
   const next = (name: string) => {
     if (holders.has(name)) return;
+    if (grantsHeld) {
+      grantsHeld.push(name);
+      return;
+    }
     const queue = queues.get(name) ?? [];
     const waiter = queue.shift();
     waiter?.grant();
@@ -85,8 +97,11 @@ export function fakeLockManager() {
             });
           });
         },
-        async query() {
-          return { held: [...holders.keys()].map((name) => ({ name })) };
+        query() {
+          const answer = { held: [...holders.keys()].map((name) => ({ name })) };
+          if (!queriesHeld) return Promise.resolve(answer);
+          const waiting = queriesHeld;
+          return new Promise((resolve) => waiting.push(() => resolve(answer)));
         },
         crash() {
           dead.add(client);
@@ -107,17 +122,37 @@ export function fakeLockManager() {
     },
     held: (name: string) => holders.has(name),
     holder: (name: string) => holders.get(name)?.client,
+    /** Grants of released locks wait until `releaseGrants`. */
+    holdGrants() {
+      grantsHeld ??= [];
+    },
+    releaseGrants() {
+      const names = grantsHeld ?? [];
+      grantsHeld = undefined;
+      for (const name of names) next(name);
+    },
+    /** `query` answers wait until `releaseQueries`. */
+    holdQueries() {
+      queriesHeld ??= [];
+    },
+    releaseQueries() {
+      const waiting = queriesHeld ?? [];
+      queriesHeld = undefined;
+      for (const answer of waiting) answer();
+    },
   };
 }
 
 /**
- * A channel between fake tabs; `drop` loses every message from then on, and
- * `delay(ms)` delivers each later by that much (a timer).
+ * A channel between fake tabs; `drop` loses every message from then on,
+ * `delay(ms)` delivers each later by that much (a timer), and `hold` keeps
+ * messages until `release` delivers them, in order.
  */
 export function fakeChannelHub() {
   const tabs = new Set<Set<(message: TabMessage) => void>>();
   let dropping = false;
   let lag = 0;
+  let held: (() => void)[] | undefined;
   return {
     channel(): TabChannel & { close(): void } {
       const listeners = new Set<(message: TabMessage) => void>();
@@ -128,8 +163,10 @@ export function fakeChannelHub() {
           for (const other of tabs) {
             if (other === listeners) continue;
             for (const listener of other) {
-              if (lag > 0) setTimeout(() => listener(message), lag);
-              else queueMicrotask(() => listener(message));
+              const deliver = () => listener(message);
+              if (held) held.push(deliver);
+              else if (lag > 0) setTimeout(deliver, lag);
+              else queueMicrotask(deliver);
             }
           }
         },
@@ -145,6 +182,14 @@ export function fakeChannelHub() {
     },
     delay(ms: number) {
       lag = ms;
+    },
+    hold() {
+      held ??= [];
+    },
+    release() {
+      const waiting = held ?? [];
+      held = undefined;
+      for (const deliver of waiting) queueMicrotask(deliver);
     },
   };
 }

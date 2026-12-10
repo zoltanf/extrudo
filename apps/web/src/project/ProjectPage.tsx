@@ -342,12 +342,15 @@ function ProjectEditor({
     seat
       .takeOver()
       .then((result) => {
-        if (result === 'cannot-save' || result === 'no-answer') {
-          takeNoticeFocus();
-          push('info', TAKE_OVER_REFUSED[result]);
-        }
+        if (result === 'granted') return;
+        // No change of role: nothing to move focus to afterwards.
+        takeNoticeFocus();
+        if (result !== 'none') push('info', TAKE_OVER_REFUSED[result]);
       })
-      .catch((error: unknown) => push('error', describeError(error)));
+      .catch((error: unknown) => {
+        takeNoticeFocus();
+        push('error', describeError(error));
+      });
   }, [seat, push]);
   const editHere = useCallback(() => {
     seat.editHere();
