@@ -1,5 +1,5 @@
 import { type BrowserContext, expect, type Page, test } from '@playwright/test';
-import { openProject, saveStatus } from './helpers';
+import { fileAction, folderStub, openProject, saveStatus } from './helpers';
 
 // One editing tab per design (ADR-0170). Two pages of one browser context share
 // its Web Locks and BroadcastChannels, as two tabs of one browser do: the first
@@ -9,6 +9,8 @@ import { openProject, saveStatus } from './helpers';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 test.describe.configure({ timeout: 90_000 });
+
+const READ_ONLY = 'This tab is read-only: the design is open for editing in another tab.';
 
 let errors: string[] = [];
 test.beforeEach(() => {
@@ -22,6 +24,8 @@ const watchErrors = (page: Page) => page.on('pageerror', (err) => errors.push(er
 const notice = (page: Page) => page.locator('[data-editing-notice]');
 const pill = (page: Page) => page.locator('[data-read-only-pill]');
 const nameButton = (page: Page) => page.getByRole('button', { name: /^Project name: / });
+const viewReady = (page: Page) =>
+  expect(page.getByRole('region', { name: 'Viewport' })).toHaveAttribute('data-ready', 'true');
 
 async function rename(page: Page, name: string) {
   await nameButton(page).click();
@@ -30,15 +34,43 @@ async function rename(page: Page, name: string) {
   await expect(page.getByRole('button', { name: `Project name: ${name}. Rename` })).toBeVisible();
 }
 
+/**
+ * Records, from the page's first script on, every write it makes to storage:
+ * OPFS files (a design's document, versions, thumbnail, model cache and
+ * attachments are all files), removals, IndexedDB rows of the projects and
+ * files stores, and rescue copies.
+ */
+const writeRecorder = `(() => {
+  const writes = (window.__writes = []);
+  const wrap = (proto, name, note) => {
+    const real = proto[name];
+    proto[name] = function (...args) {
+      const what = note(this, args);
+      if (what) writes.push(what);
+      return real.apply(this, args);
+    };
+  };
+  wrap(FileSystemFileHandle.prototype, 'createWritable', (h) => 'write ' + h.name);
+  wrap(FileSystemDirectoryHandle.prototype, 'removeEntry', (_h, [name]) => 'remove ' + name);
+  for (const method of ['put', 'add', 'delete', 'clear']) {
+    wrap(IDBObjectStore.prototype, method, (s) =>
+      s.name === 'projects' || s.name === 'files' ? 'idb ' + s.name + ' ' + method : undefined,
+    );
+  }
+  for (const method of ['setItem', 'removeItem']) {
+    wrap(Storage.prototype, method, (_s, [key]) =>
+      String(key).startsWith('extrudo.rescue.') ? method + ' ' + key : undefined,
+    );
+  }
+})()`;
+
 /** A second tab of the same browser on the design `url`. */
-async function openTab(context: BrowserContext, url: string) {
+async function openTab(context: BrowserContext, url: string, scripts: string[] = []) {
   const page = await context.newPage();
   watchErrors(page);
+  for (const script of scripts) await page.addInitScript(script);
   await page.goto(url);
-  await expect(page.getByRole('region', { name: 'Viewport' })).toHaveAttribute(
-    'data-ready',
-    'true',
-  );
+  await viewReady(page);
   return page;
 }
 
@@ -60,18 +92,33 @@ async function stored(page: Page, id: string): Promise<{ name?: string; modified
   })()`);
 }
 
-/** Makes the page's next writes to storage fail (`fail`), hang until `release`, or work again. */
-async function writes(page: Page, how: 'fail' | 'hang' | 'work' | 'release') {
+/** The rescue copies in the browser's storage (shared by its tabs). */
+const rescueCopies = (page: Page) =>
+  page.evaluate(
+    "Object.keys(localStorage).filter((key) => key.startsWith('extrudo.rescue.'))",
+  ) as Promise<string[]>;
+
+/**
+ * Makes the page's next writes to storage fail (`fail`), hang until `release`,
+ * or work again; `only` limits it to files of that name.
+ */
+async function writes(page: Page, how: 'fail' | 'hang' | 'work' | 'release', only?: string) {
   await page.evaluate(`(() => {
     const proto = FileSystemFileHandle.prototype;
     proto.__createWritable ??= proto.createWritable;
     const real = proto.__createWritable;
     const how = ${JSON.stringify(how)};
+    const only = ${JSON.stringify(only ?? null)};
+    const mine = (handle) => only === null || handle.name === only;
     if (how === 'fail') {
-      proto.createWritable = () =>
-        Promise.reject(new DOMException('No space left.', 'QuotaExceededError'));
+      proto.createWritable = function (...args) {
+        if (!mine(this)) return real.apply(this, args);
+        return Promise.reject(new DOMException('No space left.', 'QuotaExceededError'));
+      };
     } else if (how === 'hang') {
       proto.createWritable = function (...args) {
+        if (!mine(this)) return real.apply(this, args);
+        window.__hung = true;
         return new Promise((resolve) => {
           window.__release = () => resolve(real.apply(this, args));
         });
@@ -82,6 +129,31 @@ async function writes(page: Page, how: 'fail' | 'hang' | 'work' | 'release') {
     }
   })()`);
 }
+
+/** Makes the page's reads of stored files fail (`fail`) or work again. */
+async function reads(page: Page, how: 'fail' | 'work') {
+  await page.evaluate(`(() => {
+    const proto = FileSystemFileHandle.prototype;
+    proto.__getFile ??= proto.getFile;
+    proto.getFile = ${JSON.stringify(how)} === 'fail'
+      ? () => Promise.reject(new DOMException('The disk could not be read.', 'NotReadableError'))
+      : proto.__getFile;
+  })()`);
+}
+
+/** From here on, whether a read-only pill or notice ever shows in the page (also after a reload). */
+const flashRecorder = `(() => {
+  const watch = () => {
+    window.__readOnlySeen = false;
+    new MutationObserver(() => {
+      if (document.querySelector('[data-read-only-pill], [data-editing-notice]')) {
+        window.__readOnlySeen = true;
+      }
+    }).observe(document.documentElement, { subtree: true, childList: true, attributes: true });
+  };
+  if (document.documentElement) watch();
+  else document.addEventListener('DOMContentLoaded', watch);
+})()`;
 
 /** The editing tab: a design opened in `page`, renamed so its name tells what is stored. */
 async function editing(page: Page, name = 'Bracket') {
@@ -99,14 +171,19 @@ test('a second tab opens the design read-only: it changes and writes nothing, bu
   context,
 }) => {
   const { url, id } = await editing(page);
-  const two = await openTab(context, url);
+  const two = await openTab(context, url, [writeRecorder]);
 
   await expect(pill(two)).toHaveText('Read-only');
   await expect(notice(two)).toHaveAttribute('data-editing-notice', 'elsewhere');
   await expect(notice(two)).toHaveAttribute('role', 'status');
+  await expect(notice(two)).toHaveAttribute('aria-live', 'polite');
   await expect(notice(two)).toContainText('Open in another tab.');
   await expect(notice(two)).toContainText('This tab is read-only.');
   await expect(notice(two).getByRole('button', { name: 'Edit here instead' })).toBeEnabled();
+  // The pill's hint is reachable by keyboard.
+  await pill(two).focus();
+  await expect(pill(two)).toBeFocused();
+  await expect(pill(two)).toHaveAccessibleDescription(READ_ONLY);
   // The editing tab shows no read-only state.
   await expect(pill(page)).toHaveCount(0);
   await expect(notice(page)).toHaveCount(0);
@@ -126,9 +203,7 @@ test('a second tab opens the design read-only: it changes and writes nothing, bu
   await two.getByRole('region', { name: 'Viewport' }).click({ position: { x: 700, y: 400 } });
   await two.keyboard.press('Control+z');
   await two.keyboard.press('e');
-  await expect(
-    two.getByText('This tab is read-only: the design is open for editing in another tab.').first(),
-  ).toBeVisible();
+  await expect(two.getByText(READ_ONLY).first()).toBeVisible();
   await expect(two.locator('[data-feature-dialog]')).toHaveCount(0);
 
   // Measuring and exporting work.
@@ -150,8 +225,17 @@ test('a second tab opens the design read-only: it changes and writes nothing, bu
   }).toPass();
   await two.setViewportSize({ width: 1440, height: 900 });
 
-  // Nothing of the design was written by the read-only tab.
-  await two.waitForTimeout(1500);
+  // Nothing of the design was written by the read-only tab, not even when it is hidden or left
+  // (where an editing tab stores its changes and a rescue copy): no document, version,
+  // thumbnail, model cache or attachment file, no index row, no rescue copy.
+  await two.evaluate(`(() => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new PageTransitionEvent('pagehide'));
+    delete document.visibilityState;
+  })()`);
+  expect(await two.evaluate('window.__writes')).toEqual([]);
+  expect(await rescueCopies(two)).toEqual([]);
   expect(await stored(page, id)).toEqual(before);
   await expect(saveStatus(page)).toHaveText('Saved');
 });
@@ -167,19 +251,24 @@ test('when the editing tab closes, the read-only tab says so and edits only on "
   // An edit in the first tab after the second opened: the second doesn't show it yet.
   await rename(page, 'Edited in one');
   await expect(saveStatus(page)).toHaveText('Saved');
+  // Focus on the notice's button follows it when the notice changes.
+  await notice(two).getByRole('button', { name: 'Edit here instead' }).focus();
   await page.close();
 
   await expect(notice(two)).toHaveAttribute('data-editing-notice', 'closed');
   await expect(notice(two)).toContainText('The other tab was closed.');
   await expect(notice(two)).toContainText('This tab is still read-only.');
+  await expect(notice(two).getByRole('button', { name: 'Edit here' })).toBeFocused();
   // No automatic switch: still read-only, still the older name.
   await expect(pill(two)).toBeVisible();
   await expect(two.locator('[data-title-group]').getByTitle('Bracket')).toBeVisible();
 
-  await notice(two).getByRole('button', { name: 'Edit here' }).click();
+  await two.keyboard.press('Enter');
   await expect(
     two.getByRole('button', { name: 'Project name: Edited in one. Rename' }),
   ).toBeVisible();
+  // Focus went with the notice's button to the design's name.
+  await expect(nameButton(two)).toBeFocused();
   await expect(pill(two)).toHaveCount(0);
   await expect(notice(two)).toHaveCount(0);
   await rename(two, 'Edited in two');
@@ -251,9 +340,9 @@ test('a take-over is refused while the editing tab cannot save, and when it does
   await rename(page, 'Slow');
   await expect(saveStatus(page)).toHaveText('Saving…');
   await notice(two).getByRole('button', { name: 'Edit here instead' }).click();
-  await expect(
-    two.getByText("The other tab didn't answer, so it keeps editing. This tab stays read-only."),
-  ).toBeVisible({ timeout: 10_000 });
+  await expect(two.getByText("The other tab didn't answer. This tab stays read-only.")).toBeVisible(
+    { timeout: 10_000 },
+  );
   await expect(pill(two)).toBeVisible();
   await writes(page, 'release');
   await expect(saveStatus(page)).toHaveText('Saved');
@@ -297,15 +386,7 @@ test('the same tab opens a design it just left for editing again, with no read-o
   page,
 }) => {
   const { url } = await editing(page);
-  // Record any read-only pill or notice that ever shows from here on.
-  await page.evaluate(`(() => {
-    window.__readOnlySeen = false;
-    new MutationObserver(() => {
-      if (document.querySelector('[data-read-only-pill], [data-editing-notice]')) {
-        window.__readOnlySeen = true;
-      }
-    }).observe(document.body, { subtree: true, childList: true });
-  })()`);
+  await page.evaluate(flashRecorder);
   // Rename, then leave at once (its save and close still running), and come back.
   await nameButton(page).click();
   await page.getByRole('textbox', { name: 'Project name' }).fill('Left at once');
@@ -320,10 +401,165 @@ test('the same tab opens a design it just left for editing again, with no read-o
   expect(await page.evaluate('window.__readOnlySeen')).toBe(false);
   // A reload opens it for editing too.
   await page.reload();
-  await expect(page.getByRole('region', { name: 'Viewport' })).toHaveAttribute(
-    'data-ready',
-    'true',
-  );
+  await viewReady(page);
   await expect(saveStatus(page)).toHaveText('Saved');
   await expect(pill(page)).toHaveCount(0);
+});
+
+test('the editing tab reloads while a second tab is open: it comes back as the editing tab', async ({
+  page,
+  context,
+}) => {
+  const { url } = await editing(page);
+  const two = await openTab(context, url);
+  const three = await openTab(context, url);
+  await expect(notice(two)).toHaveAttribute('data-editing-notice', 'elsewhere');
+  await expect(notice(three)).toHaveAttribute('data-editing-notice', 'elsewhere');
+  await rename(page, 'Before the reload');
+  await expect(saveStatus(page)).toHaveText('Saved');
+
+  // While it reloads one waiting tab holds the lock; the reloaded tab gets it back, unasked.
+  await page.addInitScript(flashRecorder);
+  await page.reload();
+  await viewReady(page);
+  await expect(
+    page.getByRole('button', { name: 'Project name: Before the reload. Rename' }),
+  ).toBeVisible();
+  await expect(saveStatus(page)).toHaveText('Saved');
+  expect(await page.evaluate('window.__readOnlySeen')).toBe(false);
+  // Both others wait read-only behind it again, and say another tab has it.
+  await expect(notice(two)).toHaveAttribute('data-editing-notice', 'elsewhere');
+  await expect(notice(three)).toHaveAttribute('data-editing-notice', 'elsewhere');
+  await rename(page, 'After the reload');
+  await expect(saveStatus(page)).toHaveText('Saved');
+  // And the take-over still works from either.
+  await notice(three).getByRole('button', { name: 'Edit here instead' }).click();
+  await expect(
+    three.getByRole('button', { name: 'Project name: After the reload. Rename' }),
+  ).toBeVisible();
+  await expect(notice(page)).toHaveAttribute('data-editing-notice', 'elsewhere');
+  await expect(notice(two)).toHaveAttribute('data-editing-notice', 'elsewhere');
+});
+
+test('home screen and back with a waiting read-only tab: the tab edits again, the other waits', async ({
+  page,
+  context,
+}) => {
+  const { url } = await editing(page);
+  const two = await openTab(context, url);
+  await expect(notice(two)).toHaveAttribute('data-editing-notice', 'elsewhere');
+
+  await page.locator('[data-topbar-logo]').click();
+  await expect(page.getByRole('heading', { name: 'Your designs' })).toBeVisible();
+  // Nobody edits now: the waiting tab holds the lock and says so.
+  await expect(notice(two)).toHaveAttribute('data-editing-notice', 'closed');
+
+  await page.evaluate(flashRecorder);
+  await page.evaluate(`location.hash = ${JSON.stringify(new URL(url).hash)}`);
+  await expect(page.getByRole('button', { name: 'Project name: Bracket. Rename' })).toBeVisible();
+  expect(await page.evaluate('window.__readOnlySeen')).toBe(false);
+  await expect(notice(two)).toHaveAttribute('data-editing-notice', 'elsewhere');
+  await rename(page, 'Back again');
+  await expect(saveStatus(page)).toHaveText('Saved');
+});
+
+test('the last edit an editing tab could not save before it closed is what "Edit here" opens', async ({
+  page,
+  context,
+}) => {
+  const { url, id } = await editing(page);
+  const two = await openTab(context, url);
+  // The editing tab's save hangs; it closes inside it, leaving a rescue copy.
+  await writes(page, 'hang');
+  await rename(page, 'Last edit');
+  await expect(saveStatus(page)).toHaveText('Saving…');
+  await page.close({ runBeforeUnload: true });
+
+  await expect(notice(two)).toHaveAttribute('data-editing-notice', 'closed');
+  expect((await stored(two, id)).name).toBe('Bracket');
+  expect(await rescueCopies(two)).toEqual([`extrudo.rescue.${id}`]);
+  await notice(two).getByRole('button', { name: 'Edit here' }).click();
+  // The copy went into storage before the design was read: nothing is lost.
+  await expect(two.getByRole('button', { name: 'Project name: Last edit. Rename' })).toBeVisible();
+  expect((await stored(two, id)).name).toBe('Last edit');
+  expect(await rescueCopies(two)).toEqual([]);
+});
+
+test('a failed load on "Edit here" goes back to the notice; a design that could not open holds no lock', async ({
+  page,
+  context,
+}) => {
+  const { url } = await editing(page);
+  const two = await openTab(context, url);
+  await page.close();
+  await expect(notice(two)).toHaveAttribute('data-editing-notice', 'closed');
+
+  await reads(two, 'fail');
+  await notice(two).getByRole('button', { name: 'Edit here' }).click();
+  await expect(two.getByText('The disk could not be read.').first()).toBeVisible();
+  await expect(notice(two)).toHaveAttribute('data-editing-notice', 'closed');
+  await expect(pill(two)).toBeVisible();
+  await reads(two, 'work');
+  await notice(two).getByRole('button', { name: 'Edit here' }).click();
+  await expect(pill(two)).toHaveCount(0);
+  await two.close();
+
+  // A tab whose open fails shows "Couldn't open this design" and leaves the design to others.
+  const three = await context.newPage();
+  watchErrors(three);
+  await three.goto('./');
+  await expect(three.getByRole('heading', { name: 'Your designs' })).toBeVisible();
+  await reads(three, 'fail');
+  await three.evaluate(`location.hash = ${JSON.stringify(new URL(url).hash)}`);
+  await expect(three.getByRole('heading', { name: "Couldn't open this design" })).toBeVisible();
+  const four = await openTab(context, url);
+  await expect(nameButton(four)).toBeVisible();
+  await expect(pill(four)).toHaveCount(0);
+});
+
+test('a take-over waits for the linked file write of the tab that hands over', async ({
+  page,
+  context,
+}) => {
+  watchErrors(page);
+  await page.addInitScript(folderStub);
+  await page.goto('./');
+  const section = page.getByRole('region', { name: 'Linked folder' });
+  await section.getByRole('button', { name: 'Link a folder…' }).click();
+  await expect(section).toHaveAttribute('data-linked-folder', 'ready');
+  await page.getByRole('button', { name: 'New design' }).click();
+  await viewReady(page);
+  await rename(page, 'Clip');
+  await expect(saveStatus(page)).toHaveText('Saved');
+  await fileAction(page, 'Save to Linked Folder');
+  await expect
+    .poll(() =>
+      page.evaluate(`(async () => {
+        const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('linked');
+        const names = [];
+        for await (const [name] of dir.entries()) names.push(name);
+        return names;
+      })()`),
+    )
+    .toEqual(['Clip.extrudo']);
+  const two = await openTab(context, page.url(), [folderStub]);
+  await expect(notice(two)).toHaveAttribute('data-editing-notice', 'elsewhere');
+
+  // The editing tab's writes of the linked file hang; its project's saves work.
+  await writes(page, 'hang', 'Clip.extrudo');
+  await rename(page, 'Clip v2');
+  await expect(saveStatus(page)).toHaveText('Saved');
+  await notice(two).getByRole('button', { name: 'Edit here instead' }).click();
+  await expect(notice(page)).toHaveAttribute('data-editing-notice', 'elsewhere');
+  await expect.poll(() => page.evaluate('window.__hung === true')).toBe(true);
+  // The tab that handed over still writes the file: the asking tab waits, read-only.
+  await two.waitForTimeout(3000);
+  await expect(pill(two)).toBeVisible();
+  await expect(notice(two).getByRole('button', { name: 'Edit here instead' })).toHaveAttribute(
+    'aria-busy',
+    'true',
+  );
+  await page.evaluate('window.__release()');
+  await expect(two.getByRole('button', { name: 'Project name: Clip v2. Rename' })).toBeVisible();
+  await expect(pill(two)).toHaveCount(0);
 });

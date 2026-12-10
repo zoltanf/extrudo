@@ -478,6 +478,26 @@ describe('editing tab (ADR-0170)', () => {
     expect(again.getState().role).toBe('elsewhere');
   });
 
+  it('lets every lock go at once when the page goes into the back/forward cache', async () => {
+    const { open, manager } = browser();
+    const tail = gate();
+    const first = open(() => tail.done);
+    const one = first.tabs.seat(ID);
+    await one.claim();
+    const second = open();
+    const two = second.tabs.seat(ID);
+    void two.claim();
+    await run(OPEN_MS);
+    // Its last save still runs, but a cached page runs nothing: the lock goes now.
+    one.close();
+    await run(5);
+    expect(first.tabs.leave()).toBe(true);
+    await run(5);
+    expect(two.getState().role).toBe('closed');
+    expect(manager.holder(LOCK)).toBe(second.locks.client);
+    expect(open().tabs.leave()).toBe(false);
+  });
+
   it('runs the start-up recovery of a design only while no tab holds it', async () => {
     const { open } = browser();
     const first = open();

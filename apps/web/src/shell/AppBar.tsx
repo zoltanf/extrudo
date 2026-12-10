@@ -439,22 +439,22 @@ function ReadOnlyPill({
       {probe ? (
         <span>Read-only</span>
       ) : (
-        <>
-          <span role="status" aria-label="Save status" className={compact ? 'sr-only' : ''}>
-            Read-only
-          </span>
-          <span id="read-only-hint" className="sr-only">
-            {hint}
-          </span>
-        </>
+        <span role="status" aria-label="Save status" className={compact ? 'sr-only' : ''}>
+          Read-only
+        </span>
       )}
     </span>
   );
   if (probe) return pill;
   return (
-    <Tooltip label="Read-only" hint={hint}>
-      {pill}
-    </Tooltip>
+    <>
+      <Tooltip label="Read-only" hint={hint}>
+        {pill}
+      </Tooltip>
+      <span id="read-only-hint" className="sr-only">
+        {hint}
+      </span>
+    </>
   );
 }
 

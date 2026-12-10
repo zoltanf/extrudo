@@ -482,3 +482,59 @@ export async function dragOnView(
     }
   }
 }
+
+/**
+ * `showDirectoryPicker` over an OPFS directory, with permission answers.
+ *
+ * One shim more than the ADR's Slices item says: **an OPFS handle cannot be
+ * read back out of IndexedDB in this Chromium build** (it crashes the
+ * renderer, which is what the first CI run showed), so the stub keeps the
+ * folder's *name* in the handle store and rebuilds the handle on the way out.
+ * The app's own code is untouched: it puts what the picker gave it and gets a
+ * directory handle back, which is all it ever asked for.
+ */
+export const folderStub = `(() => {
+  const answer = { permission: 'granted' };
+  window.__linkedFolder = answer;
+  const define = (name, value) =>
+    Object.defineProperty(FileSystemDirectoryHandle.prototype, name, { value, configurable: true });
+  define('queryPermission', () => Promise.resolve(answer.permission));
+  define('requestPermission', () => {
+    answer.permission = 'granted';
+    return Promise.resolve('granted');
+  });
+  window.showDirectoryPicker = async () => {
+    const root = await navigator.storage.getDirectory();
+    return root.getDirectoryHandle('linked', { create: true });
+  };
+  const live = new Map();
+  const folderOf = (name) =>
+    navigator.storage.getDirectory().then((root) => root.getDirectoryHandle(name, { create: true }));
+  const put = IDBObjectStore.prototype.put;
+  IDBObjectStore.prototype.put = function (value, key) {
+    if (this.name !== 'handles') return put.apply(this, arguments);
+    live.set(key, value);
+    return put.call(this, value.name, key);
+  };
+  const get = IDBObjectStore.prototype.get;
+  IDBObjectStore.prototype.get = function (key) {
+    const request = get.apply(this, arguments);
+    if (this.name !== 'handles') return request;
+    const answer = { onsuccess: null, onerror: null, result: undefined, error: null };
+    request.addEventListener('success', () => {
+      const stored = request.result;
+      const handle = typeof stored === 'string' ? folderOf(stored) : Promise.resolve(stored);
+      handle.then(
+        (value) => {
+          answer.result = value;
+          answer.onsuccess && answer.onsuccess({ target: answer });
+        },
+        (error) => {
+          answer.error = error;
+          answer.onerror && answer.onerror(error);
+        },
+      );
+    });
+    return answer;
+  };
+})();`;

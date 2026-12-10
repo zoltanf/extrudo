@@ -147,6 +147,12 @@ export interface EditingTabs {
    * without running it otherwise (the start-up recovery of rescue copies).
    */
   ifFree(id: ProjectId, work: () => Promise<void>): Promise<boolean>;
+  /**
+   * The page goes into the back/forward cache: every lock of the tab goes
+   * now and every page stops waiting, tails or not (a cached page runs
+   * nothing). True when there was any; the page reloads when it comes back.
+   */
+  leave(): boolean;
 }
 
 /** What the asking tab says when a take-over is refused (a toast; it stays read-only). */
@@ -213,6 +219,8 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
   const openMs = options.openMs ?? OPEN_ANSWER_MS;
   const held = new Map<string, Holding>();
   const claiming = new Map<string, Promise<Holding | undefined>>();
+  /** How each live seat stops when the page goes into the back/forward cache. */
+  const seats = new Set<() => void>();
 
   /**
    * Requests the lock; resolves with the tab's new hold once granted, or
@@ -288,6 +296,16 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
   };
 
   return {
+    leave() {
+      const any = seats.size > 0 || held.size > 0;
+      for (const stop of [...seats]) stop();
+      for (const [id, holding] of [...held]) {
+        holding.gone = true;
+        held.delete(id);
+        holding.letGo();
+      }
+      return any;
+    },
     async ifFree(id, work) {
       return locks.request(lockName(id), { ifAvailable: true }, async (lock) => {
         if (!lock) return false;
@@ -468,6 +486,20 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
         asking.end(message.type === 'cannot-save' ? 'cannot-save' : 'editing');
       });
 
+      /** The page went into the back/forward cache: it does nothing more (the tab lets go). */
+      const stop = () => {
+        closed = true;
+        stopListening();
+        watching?.abort();
+        watching = undefined;
+        asking?.end('none');
+        promised.clear();
+        handler = undefined;
+        holding = undefined;
+        seats.delete(stop);
+      };
+      seats.add(stop);
+
       const seat: EditingSeat = Object.assign(state, {
         async claim() {
           const got = await take(id);
@@ -533,6 +565,7 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
         },
         close() {
           if (closed) return;
+          seats.delete(stop);
           closed = true;
           stopListening();
           watching?.abort();
@@ -554,6 +587,7 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
 
 /** Every page edits (no Web Locks, the desktop, the in-memory platform). */
 export const ALWAYS_EDITING: EditingTabs = {
+  leave: () => false,
   ifFree: async (_id, work) => {
     await work();
     return true;
@@ -601,7 +635,7 @@ export function webEditingTabs(
 ): EditingTabs | undefined {
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
   if (!locks) return undefined;
-  return createEditingTabs({
+  const tabs = createEditingTabs({
     locks: {
       request: (name, options, callback) => locks.request(name, options, callback),
       query: () => locks.query(),
@@ -609,4 +643,15 @@ export function webEditingTabs(
     channel: broadcastChannel(),
     tails,
   });
+  // The back/forward cache keeps a page's locks, and tabs already waiting for
+  // one never get it while the page sits there (only a request made after it
+  // went in evicts it): so a page going in lets go, and reloads coming back.
+  let left = false;
+  window.addEventListener('pagehide', (event) => {
+    if (event.persisted) left = tabs.leave() || left;
+  });
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted && left) location.reload();
+  });
+  return tabs;
 }
