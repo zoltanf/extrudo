@@ -41,6 +41,9 @@ One tab at a time is the **editing tab** of a design; any other tab shows it **r
    holds the lock **without editing** (rule 7) lets it go at once, and the page edits, with no
    click and no notice. With no answer within `OPEN_ANSWER_MS` (1.5 s) the page opens read-only,
    saying "Open in another tab."; once the lock comes to it, it says "The other tab was closed."
+   Answered "handing over" (that tab lets go), the page waits for the lock up to
+   `HAND_OVER_WAIT_MS` (10 s), as a take-over does (rule 8), and opens read-only if it does not
+   come.
    Nobody answers when the holder is frozen or gone mid-message, and when it holds the lock for
    something other than editing: the stores of a page it left (`tails`; when they end inside
    the bound the page edits after all), its own take-over on its way, or the start-up recovery
@@ -146,21 +149,30 @@ One tab at a time is the **editing tab** of a design; any other tab shows it **r
     runs nothing while it is cached, but when it is restored, what it had on its way (a save, a
     linked write frozen half-way) goes on before anything else can stop it. So on `pagehide`
     with `persisted`, a page that holds or waits for an editing lock (`watchLeaving`,
-    `apps/web/src/project/leaving.ts`), in this order: puts every editing page's rescue copy
-    (`beforeLeaving`); stops writing (`pageWrites()` turns false: the project store's files and
-    index entries, through `createBrowserProjectStore({ writes })`, with an OPFS file write
-    half-way aborted before it lands; the linked folder's file writes, likewise; the rescue
-    store; and the autosaver's own flush on leaving, which no longer starts); then lets every
-    editing lock go and stops waiting (`EditingTabs.leave`), tails or not. From that moment
-    nothing of the page writes the design; what it had not stored is in the rescue copy, which
-    the next tab to edit the design puts in first (rule 4). **A page that let go never goes on
-    as if it edited:** whatever brings it back, `pageshow` with `persisted` or turning visible
-    without one, reloads it, once, and it opens the design afresh (rule 3). (A save frozen while
-    holding the store's entry lock gets the page evicted, in Chrome, as soon as another tab
-    saves; the linked write holds no lock, and that is where the stop is needed in practice.)
-    Chrome keeps the project page out of the cache today, because the 3D mouse support listens
-    on WebHID (the reason it gives is `webhid`); a browser without WebHID caches it
-    (`e2e/two-tabs-bfcache.spec.ts` takes WebHID away to test this).
+    `apps/web/src/project/leaving.ts`) first puts every editing page's rescue copy
+    (`beforeLeaving`). **Only when every copy was put** does it stop writing and let go; if any
+    could not be put (storage full), it does neither, nor reload later: it keeps writing and
+    keeps its locks, as before the cache existed, so its last edits can still land (they would
+    otherwise be in no copy and no store). With every copy put, `pageWrites()` turns false, then
+    every editing lock goes and the page stops waiting (`EditingTabs.leave`), tails or not; a
+    queued request for the ask lock is withdrawn, and a lock granted after that is let go at
+    once. **What stops** is every write that checks `pageWrites()` after that moment: a call of
+    the project store's files or index (`createBrowserProjectStore({ writes })`) that starts
+    then; an OPFS file write, checked before it creates its folder and file handles (so it
+    creates no file) and again before `close` (aborted there); the linked folder's file write,
+    likewise checked before it creates the file, before it opens it and before `close`; the
+    rescue store; and the autosaver's flush on leaving, which does not start. **What does not
+    stop:** a write already inside `close()`, and, with the IndexedDB backend, a `put` already
+    issued (listed below). What the page had not stored is in the rescue copy, which the next tab
+    to edit the design puts in first (rule 4), unless that tab's process does not see it yet
+    (listed below). **A page that let go never goes on as if it edited:** whatever brings it
+    back, `pageshow` with `persisted` or turning visible without one, reloads it, once, and it
+    opens the design afresh (rule 3). (A save frozen while holding the store's entry lock gets
+    the page evicted, in Chrome, as soon as another tab asks for that lock; the linked write
+    holds no lock, and that is where the stop is needed in practice.) Chrome keeps the project
+    page out of the cache today, because the 3D mouse support listens on WebHID (the reason it
+    gives is `webhid`); a browser without WebHID caches it (`e2e/two-tabs-bfcache.spec.ts` takes
+    WebHID away to test this).
 11. **What a read-only tab cannot do** is listed below.
 12. **Where it doesn't apply.** No Web Locks (`webLock` falls back to `localLock`), the desktop
     and the in-memory platform have no `Platform.editingTabs`: `ALWAYS_EDITING`, every page edits,
@@ -249,6 +261,21 @@ section views and the theme are view state and work.
   went. Both are harmless: the thumbnail is a picture the next save replaces, and the model cache
   lists the body IDs shown as placeholders until the first recompute replaces them. (A page
   going into the back/forward cache stops these too, rule 10.)
-- A rescue copy written by a tab as it closes is in localStorage, which another tab's process
-  may not see yet at the instant the lock goes; that tab then reads the stored design without
-  it, and its first save clears the copy, so that last edit is lost.
+- A rescue copy written by a tab as it closes, or by a page on its way into the back/forward
+  cache in the same handler that lets the lock go (rule 10), is in localStorage, which another
+  tab's process may not see yet at the instant the lock goes; that tab then reads the stored
+  design without it, and its first save clears the copy, so that last edit is lost.
+- **What the back/forward cache stop does not reach** (rule 10): a file write already inside
+  `close()` at `pagehide` lands, browser-side, after the lock went; and with the IndexedDB
+  backend (no OPFS), a `put` already issued commits, since the fence checks only when a call
+  starts.
+- **The cache rule was measured in Chrome only**, where the project page is not cached at all
+  (rule 10). Firefox and Safari were not measured. In a browser that caches it, Back after
+  leaving a design reloads the app instead of restoring the page at once, also when no other
+  tab is open.
+- **A save frozen in the cache while it holds the store's entry lock:** Chrome evicts the page
+  when another tab asks for that lock; other browsers were not measured, and there another
+  tab's save or "Edit here" would wait for it (not new: before this ADR a frozen save blocked
+  another tab's save the same way, through the same entry lock).
+- **After a cache stop the linked file can be older than the stored design** (a linked write
+  stopped half-way, or not started) until the next editing tab saves it.
