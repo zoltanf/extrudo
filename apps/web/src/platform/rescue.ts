@@ -130,16 +130,24 @@ export async function recoverRescue(
   rescue: RescueStore,
   id: ProjectId,
 ): Promise<boolean> {
-  const copy = rescue.list().find((entry) => entry.id === id);
-  if (!copy) return false;
-  let doc: ExtrudoDocument;
-  try {
-    doc = loadDocument(copy.raw).doc;
-  } catch {
+  if (!rescue.list().some((entry) => entry.id === id)) return false;
+  const doc = readRescue(rescue, id);
+  if (!doc) {
     rescue.clear(id);
     return false;
   }
   await projects.save(doc);
   rescue.clear(id);
   return true;
+}
+
+/** `id`'s rescue copy as a document, or undefined: none, or not a readable document. */
+export function readRescue(rescue: RescueStore, id: ProjectId): ExtrudoDocument | undefined {
+  const copy = rescue.list().find((entry) => entry.id === id);
+  if (!copy) return undefined;
+  try {
+    return loadDocument(copy.raw).doc;
+  } catch {
+    return undefined;
+  }
 }

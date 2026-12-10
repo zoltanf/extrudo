@@ -65,7 +65,9 @@ describe('the hand-over (ADR-0170)', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(result).toBe('handed');
     expect(p.accept).toHaveBeenCalledTimes(1);
-    expect(p.handedOver).toHaveBeenCalledWith(expect.objectContaining({ name: 'During' }));
+    // The read-only page reads the document from the closing store: the edit made meanwhile shows.
+    expect(p.handedOver).toHaveBeenCalledWith(p.store);
+    expect(p.store.getState().doc.name).toBe('During');
     // Turning read-only closes the editor: its autosaver's last save stores the rest.
     closeAutosaver(p.autosave);
     await allStored(p.store.getState().doc.id);

@@ -453,6 +453,33 @@ test('the last edit an editing tab could not save before it closed is what "Edit
   expect(await rescueCopies(two)).toEqual([]);
 });
 
+test('a rescue copy that cannot be stored opens as unsaved changes, and stays until a save works', async ({
+  page,
+  context,
+}) => {
+  const { url, id } = await editing(page);
+  const two = await openTab(context, url);
+  await writes(page, 'hang');
+  await rename(page, 'Last edit');
+  await expect(saveStatus(page)).toHaveText('Saving…');
+  await page.close({ runBeforeUnload: true });
+  await expect(notice(two)).toHaveAttribute('data-editing-notice', 'closed');
+
+  // This tab's storage is full: the copy can't go in, and the design opens all the same.
+  await writes(two, 'fail');
+  await notice(two).getByRole('button', { name: 'Edit here' }).click();
+  await expect(two.getByRole('button', { name: 'Project name: Last edit. Rename' })).toBeVisible();
+  await expect(saveStatus(two)).toHaveText("Couldn't save");
+  expect((await stored(two, id)).name).toBe('Bracket');
+  expect(await rescueCopies(two)).toEqual([`extrudo.rescue.${id}`]);
+  // Saving works again: the retry stores it, and the copy goes.
+  await writes(two, 'work');
+  await saveStatus(two).click();
+  await expect(saveStatus(two)).toHaveText('Saved');
+  expect((await stored(two, id)).name).toBe('Last edit');
+  expect(await rescueCopies(two)).toEqual([]);
+});
+
 test('a failed load on "Edit here" goes back to the notice; a design that could not open holds no lock', async ({
   page,
   context,

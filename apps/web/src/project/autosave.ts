@@ -339,6 +339,21 @@ export function closeAutosaver(autosaver: Autosaver): void {
 }
 
 /**
+ * A store of `id` that no autosaver runs (a rescue copy going in before a
+ * page reads the design to edit it): `allStored(id)` waits for it too, so the
+ * design's editing lock is not let go while it runs (ADR-0170).
+ */
+export function storingOutside(id: ProjectId, task: Promise<unknown>): void {
+  const done = task
+    .then(
+      () => {},
+      () => {},
+    )
+    .finally(() => storing.delete(done));
+  storing.set(done, id);
+}
+
+/**
  * Saves every open design now (for a reload the person asked for, ADR-0054) and says whether
  * everything is stored: false while a save failed, so the caller must not reload.
  */

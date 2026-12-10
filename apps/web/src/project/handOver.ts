@@ -10,7 +10,7 @@
  * take-over refused, too late, or cut short by a throw leaves the page exactly
  * as it was: nothing frozen, no edit dropped, no transaction touched.
  */
-import type { DocumentStore, ExtrudoDocument } from '@extrudo/core';
+import type { DocumentStore } from '@extrudo/core';
 import type { Autosaver } from './autosave';
 import type { TakeOverHandler } from './editingTab';
 
@@ -21,8 +21,8 @@ export function storeThenHandOver({
 }: {
   autosave: Autosaver;
   store: DocumentStore;
-  /** Turns the page read-only, showing `doc`. */
-  onHandOver(doc: ExtrudoDocument): void;
+  /** Turns the page read-only, showing the document of `from` as its close stores it. */
+  onHandOver(from: DocumentStore): void;
 }): TakeOverHandler {
   return async (request) => {
     if (autosave.getState().status === 'error') return 'cannot-save';
@@ -32,7 +32,7 @@ export function storeThenHandOver({
     // Took so long the asking tab gave up: edits go on here.
     if (!request.inTime()) return 'kept';
     request.accept();
-    onHandOver(store.getState().doc);
+    onHandOver(store);
     return 'handed';
   };
 }

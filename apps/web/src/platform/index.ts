@@ -347,6 +347,7 @@ export {
 export {
   memoryRescue,
   type RescueStore,
+  readRescue,
   recoverRescue,
   recoverRescued,
   webRescue,

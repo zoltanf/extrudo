@@ -12,7 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { startLongTaskObserver } from '../debug/longTasks';
 import { Button, LogoMark, useToasts } from '../design-system';
 import { requestTutorial } from '../onboarding/state';
-import { type Platform, recoverRescue } from '../platform';
+import type { Platform } from '../platform';
 import { HOME_HREF, navigate, projectHref } from '../routes';
 import type { FileActions } from '../shell/AppBar';
 import { AppShell } from '../shell/AppShell';
@@ -31,7 +31,6 @@ import {
   importFcstdFile,
   importProject,
   isFcstd,
-  loadProject,
   NOTICE_LIFETIME_MS,
   saveProjectAs,
   takeOpenNotices,
@@ -47,8 +46,8 @@ import { EditingNotice, takeNoticeFocus } from './EditingNotice';
 import { ALWAYS_EDITING, type EditingSeat, TAKE_OVER_REFUSED } from './editingTab';
 import { storeThenHandOver } from './handOver';
 import { beforeLeaving, pageWrites } from './leaving';
-import { settledForOpen } from './linkedClosing';
 import { READ_ONLY_TEXT, readOnlyAutosaver, readOnlyPlatform } from './readOnly';
+import { readProject, readToEdit } from './readToEdit';
 import { useLinkedFolder } from './useLinkedFolder';
 import { useModelCache } from './useModelCache';
 import { useRecompute } from './useRecompute';
@@ -64,30 +63,16 @@ type Loaded =
       editing: boolean;
       /** This page just handed the design over: it lets the lock go once the editor has closed. */
       handedOver?: boolean;
+      /** The design is a rescue copy that could not be stored: unsaved changes, saved on opening. */
+      unsaved?: boolean;
+      /**
+       * After a take-over: the editing editor's store, whose document (read as
+       * this page renders, after the edits made since it answered) is shown.
+       */
+      from?: DocumentStore;
       /** A new editor each time the role changes: the old one closes the way leaving the page does. */
       generation: number;
     };
-
-/** The stored design and whether it has a thumbnail: what a page opens. */
-async function readProject(platform: Platform, id: ProjectId) {
-  const [doc, summary] = await Promise.all([loadProject(platform, id), platform.projects.get(id)]);
-  return { doc, hasThumbnail: !!summary?.hasThumbnail };
-}
-
-/**
- * The stored design, for a page that is to edit it and holds its editing lock:
- * first what its closed pages still save and write to the linked file, then
- * a rescue copy left behind goes into storage (ADR-0170: only a tab holding
- * the lock does that, and before it reads), so what it reads is the newest.
- */
-async function readToEdit(platform: Platform, id: ProjectId, goesOn: () => boolean) {
-  // A project that was just closed may still be saving, and writing its
-  // linked file (ADR-0065, amendment of 2026-12-09: opened again). A page
-  // that went away meanwhile overtakes nothing.
-  await settledForOpen(id, goesOn);
-  if (platform.editingTabs) await recoverRescue(platform.projects, platform.rescue, id);
-  return readProject(platform, id);
-}
 
 let generations = 0;
 /** A new editor's key part: every role change closes the old editor. */
@@ -115,7 +100,9 @@ export function ProjectPage({ id, platform }: { id: string; platform: Platform }
       const read = editing
         ? await readToEdit(platform, projectId, () => !cancelled)
         : await readProject(platform, projectId);
-      if (!cancelled) setLoaded({ kind: 'ready', ...read, editing, generation: nextGeneration() });
+      if (read && !cancelled) {
+        setLoaded({ kind: 'ready', ...read, editing, generation: nextGeneration() });
+      }
     })().catch((error: unknown) => {
       if (cancelled) return;
       // "Couldn't open this design" holds no lock: another tab may edit it.
@@ -136,7 +123,7 @@ export function ProjectPage({ id, platform }: { id: string; platform: Platform }
     const goesOn = live.current;
     const run = readToEdit(platform, id as ProjectId, goesOn)
       .then((read) => {
-        if (goesOn())
+        if (read && goesOn())
           setLoaded({ kind: 'ready', ...read, editing: true, generation: nextGeneration() });
       })
       .finally(() => {
@@ -147,16 +134,18 @@ export function ProjectPage({ id, platform }: { id: string; platform: Platform }
   }, [id, platform]);
 
   /**
-   * A take-over: the editing page stored `doc` and closes as leaving the page
-   * would; this page shows that same design read-only from now on.
+   * A take-over: the editing editor (its document in `from`) closes as leaving
+   * the page would, which stores its document; this page shows that same
+   * design read-only from now on.
    */
-  const handOver = useCallback((doc: ExtrudoDocument) => {
+  const handOver = useCallback((from: DocumentStore) => {
     setLoaded({
       kind: 'ready',
-      doc,
+      doc: from.getState().doc,
       hasThumbnail: true,
       editing: false,
       handedOver: true,
+      from,
       generation: nextGeneration(),
     });
   }, []);
@@ -183,11 +172,13 @@ export function ProjectPage({ id, platform }: { id: string; platform: Platform }
   return (
     <ProjectEditor
       key={`${loaded.doc.id}:${loaded.generation}`}
-      doc={loaded.doc}
+      // Read in the render that closes the editing editor: what its close stores.
+      doc={loaded.from?.getState().doc ?? loaded.doc}
       hasThumbnail={loaded.hasThumbnail}
       platform={platform}
       editing={loaded.editing}
       handedOver={loaded.handedOver ?? false}
+      unsaved={loaded.unsaved ?? false}
       seat={seat}
       onEdit={editNow}
       onHandOver={handOver}
@@ -201,6 +192,7 @@ function ProjectEditor({
   platform: fullPlatform,
   editing,
   handedOver,
+  unsaved,
   seat,
   onEdit,
   onHandOver,
@@ -212,11 +204,13 @@ function ProjectEditor({
   editing: boolean;
   /** This editor follows a take-over: the lock goes once the editing editor has closed. */
   handedOver: boolean;
+  /** `doc` is a rescue copy that could not be stored: it is saved at once (or says why not). */
+  unsaved: boolean;
   seat: EditingSeat;
   /** This page holds the lock now: open the stored design for editing. */
   onEdit(): Promise<void>;
-  /** A take-over stored `doc`: show it read-only. */
-  onHandOver(doc: ExtrudoDocument): void;
+  /** A take-over: show the document of `from` read-only. */
+  onHandOver(from: DocumentStore): void;
 }) {
   // A read-only page writes nothing of the design, whatever asks (ADR-0170):
   // its platform's project store refuses, and it has no rescue copies or linked folder.
@@ -247,7 +241,7 @@ function ProjectEditor({
     viewport.getState().resetLongTasks();
     return import.meta.env.DEV ? startLongTaskObserver(viewport) : undefined;
   }, [viewport]);
-  const autosave = useAutosave(store, viewport, model, platform, editing);
+  const autosave = useAutosave(store, viewport, model, platform, editing, unsaved);
   const { toasts, push, dismiss, keep, notifications } = useToasts();
   useUpdateNotice(push, platform);
   // "Updated to Extrudo X.Y.Z." once per update (ADR-0133).
@@ -394,6 +388,7 @@ function useAutosave(
   model: ModelStore<BodyMesh>,
   platform: Platform,
   editing: boolean,
+  unsaved: boolean,
 ) {
   const [autosave, setAutosave] = useState<Autosaver>();
   useEffect(() => {
@@ -440,6 +435,9 @@ function useAutosave(
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', flush);
     const stopRescue = beforeLeaving(rescue);
+    // A rescue copy that could not be stored on opening: saved now, or the status says why
+    // not, as for any failed save; the copy stays until a save succeeds.
+    if (unsaved) void autosaver.store().catch(() => {});
     return () => {
       for (const type of ['pointerdown', 'pointerup', 'pointercancel'] as const) {
         window.removeEventListener(type, onPointer, true);
@@ -450,7 +448,7 @@ function useAutosave(
       rescue();
       closeAutosaver(autosaver);
     };
-  }, [store, viewport, model, platform, editing]);
+  }, [store, viewport, model, platform, editing, unsaved]);
   return autosave;
 }
 
@@ -481,7 +479,7 @@ function useEditingRole({
   handedOver: boolean;
   autosave: Autosaver | undefined;
   store: DocumentStore;
-  onHandOver(doc: ExtrudoDocument): void;
+  onHandOver(from: DocumentStore): void;
   onEdit(): Promise<void>;
   notify(kind: 'error', message: string): void;
 }) {
