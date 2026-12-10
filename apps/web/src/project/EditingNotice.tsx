@@ -50,8 +50,8 @@ export function EditingNotice({
         </Button>
       ) : (
         <Button
-          variant="secondary"
-          className="border-accent font-semibold text-accent"
+          variant="ghost"
+          className="border border-accent font-semibold text-accent! hover:text-accent!"
           disabled={asking}
           aria-busy={asking || undefined}
           onClick={onTakeOver}

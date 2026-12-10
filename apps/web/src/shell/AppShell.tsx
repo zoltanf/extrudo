@@ -3363,10 +3363,11 @@ function Shell({
                   })}
                 >
                   {/* A read-only tab's notice (ADR-0170): top centre of the part of the view the
-                    browser leaves open, wrapping inside it on a narrow window. */}
+                    browser leaves open, clear of the ViewCube on either side so it stays
+                    centred, wrapping inside that on a narrow window. */}
                   {viewNotice && (
                     <div
-                      className="pointer-events-none absolute top-3 right-0 z-20 flex justify-center px-3"
+                      className="pointer-events-none absolute top-3 right-0 z-20 flex justify-center px-[148px]"
                       style={{ left: 'var(--x-browser-inset, 0px)' }}
                     >
                       <div className="pointer-events-auto min-w-0 max-w-full">{viewNotice}</div>

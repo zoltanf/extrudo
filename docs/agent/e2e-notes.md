@@ -3364,7 +3364,10 @@ Moved out of `CLAUDE.md` on 2026-10-12. Read the entries for the specs you write
   page froze its sibling page too (same renderer process), so "does not answer" is tested with a
   write that hangs past `TAKE_OVER_ANSWER_MS` instead. The same-tab test records any read-only
   flash with a `MutationObserver` and navigates by `location.hash` (the logo is
-  `[data-topbar-logo]`, named "Extrudo extrudo").
+  `[data-topbar-logo]`, named "Extrudo extrudo"). The narrow check (760 px) keeps the notice
+  inside the view, right of the browser and left of the `group` "ViewCube" (the notice's row is
+  padded 148 px on both sides).
+
 ### `e2e/user-fonts.spec.ts`
 
 - **User fonts e2e** (`e2e/user-fonts.spec.ts`, P4-03b): both Font selects

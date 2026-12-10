@@ -142,9 +142,10 @@ test('a second tab opens the design read-only: it changes and writes nothing, bu
     const box = await notice(two).boundingBox();
     const view = await two.getByRole('region', { name: 'Viewport' }).boundingBox();
     const browser = await two.getByRole('complementary', { name: 'Browser' }).boundingBox();
-    if (!box || !view || !browser) throw new Error('not laid out');
+    const cube = await two.getByRole('group', { name: 'ViewCube' }).boundingBox();
+    if (!box || !view || !browser || !cube) throw new Error('not laid out');
     expect(box.x).toBeGreaterThanOrEqual(Math.max(view.x, browser.x + browser.width));
-    expect(box.x + box.width).toBeLessThanOrEqual(view.x + view.width);
+    expect(box.x + box.width).toBeLessThanOrEqual(Math.min(view.x + view.width, cube.x));
     expect(box.height).toBeGreaterThan(40);
   }).toPass();
   await two.setViewportSize({ width: 1440, height: 900 });
