@@ -11,6 +11,8 @@ test.use({ viewport: { width: 1440, height: 900 } });
 test.describe.configure({ timeout: 90_000 });
 
 const READ_ONLY = 'This tab is read-only: the design is open for editing in another tab.';
+/** A take-over waits 1.5 s for its answer rather than 3 (the app's test hook may only shorten it). */
+const ANSWER_SOONER = 'window.__extrudoTakeOverMs = 1500';
 
 let errors: string[] = [];
 test.beforeEach(() => {
@@ -138,6 +140,7 @@ test('a second tab opens the design read-only: it changes and writes nothing, bu
   page,
   context,
 }) => {
+  await page.addInitScript(writeRecorder);
   const { url, id } = await editing(page);
   const two = await openTab(context, url, [writeRecorder]);
 
@@ -196,16 +199,27 @@ test('a second tab opens the design read-only: it changes and writes nothing, bu
   // Nothing of the design was written by the read-only tab, not even when it is hidden or left
   // (where an editing tab stores its changes and a rescue copy): no document, version,
   // thumbnail, model cache or attachment file, no index row, no rescue copy.
-  await two.evaluate(`(() => {
+  const hideAndLeave = `(() => {
     Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
     document.dispatchEvent(new Event('visibilitychange'));
     window.dispatchEvent(new PageTransitionEvent('pagehide'));
     delete document.visibilityState;
-  })()`);
+  })()`;
+  await two.evaluate(hideAndLeave);
+  expect(await stored(page, id)).toEqual(before);
+  // The same events in the editing tab, with an edit not saved yet: its writes land (a rescue
+  // copy, the document). Once they have, any write of the read-only tab would have too.
+  const earlier = ((await page.evaluate('window.__writes')) as string[]).length;
+  await nameButton(page).click();
+  await page.getByRole('textbox', { name: 'Project name' }).fill('Written');
+  await page.getByRole('textbox', { name: 'Project name' }).press('Enter');
+  await page.evaluate(hideAndLeave);
+  await expect
+    .poll(async () => ((await page.evaluate('window.__writes')) as string[]).slice(earlier))
+    .toEqual(expect.arrayContaining(['write document.json']));
+  await expect(saveStatus(page)).toHaveText('Saved');
   expect(await two.evaluate('window.__writes')).toEqual([]);
   expect(await rescueCopies(two)).toEqual([]);
-  expect(await stored(page, id)).toEqual(before);
-  await expect(saveStatus(page)).toHaveText('Saved');
 });
 
 test('when the editing tab closes, the read-only tab says so and edits only on "Edit here", from what is stored', async ({
@@ -278,7 +292,7 @@ test('a take-over is refused while the editing tab cannot save, and when it does
   context,
 }) => {
   const { url } = await editing(page);
-  const two = await openTab(context, url);
+  const two = await openTab(context, url, [ANSWER_SOONER]);
 
   // The editing tab's saves fail from now on.
   await writes(page, 'fail');
@@ -537,7 +551,7 @@ test('a take-over waits for the linked file write of the tab that hands over', a
       })()`),
     )
     .toEqual(['Clip.extrudo']);
-  const two = await openTab(context, page.url(), [folderStub]);
+  const two = await openTab(context, page.url(), [folderStub, ANSWER_SOONER]);
   await expect(notice(two)).toHaveAttribute('data-editing-notice', 'elsewhere');
 
   // The editing tab's writes of the linked file hang; its project's saves work.
@@ -547,8 +561,9 @@ test('a take-over waits for the linked file write of the tab that hands over', a
   await notice(two).getByRole('button', { name: 'Edit here instead' }).click();
   await expect(notice(page)).toHaveAttribute('data-editing-notice', 'elsewhere');
   await expect.poll(() => page.evaluate('window.__hung === true')).toBe(true);
-  // The tab that handed over still writes the file: the asking tab waits, read-only.
-  await two.waitForTimeout(3000);
+  // The tab that handed over still writes the file: the asking tab waits, read-only, past its
+  // answer bound (it was answered).
+  await two.waitForTimeout(2000);
   await expect(pill(two)).toBeVisible();
   await expect(notice(two).getByRole('button', { name: 'Edit here instead' })).toHaveAttribute(
     'aria-busy',

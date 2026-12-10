@@ -164,13 +164,17 @@ that tab.
   opens the design as saved. An open feature dialog in the other tab closes without applying, as
   when you leave a design; an open sketch keeps what you drew. If the other tab can't save (its
   top bar says **Couldn't save**) or doesn't answer (a background tab the browser has frozen), it
-  keeps what it has and this tab says so.
+  keeps what it has and this tab says so. If its last save takes longer than 10 seconds (a linked
+  file on a slow network drive), this tab stops waiting and says the other tab is still saving.
 - When the editing tab is closed, the read-only tab says **The other tab was closed.** Click
   **Edit here** to open the design as saved and edit it. It doesn't switch by itself, because
   what it shows may be older than what was saved.
-- Reloading the editing tab, or going to the home screen and back in it, brings it back as the
-  editing tab, even with read-only tabs open. Edits the closing tab had no time to save are kept
-  and are in the design the next editing tab opens.
+- Reloading the editing tab, going to the home screen and back in it, or leaving it for another
+  page and coming back with **Back**, brings it back as the editing tab if no other tab edits
+  the design meanwhile, even with read-only tabs open. Edits the closing tab had no time to save
+  are kept and are in the design the next editing tab opens. If the browser has no room to store
+  them then, the design opens with them as unsaved changes and the top bar says
+  **Couldn't save** until it can.
 
 A read-only tab doesn't follow the editing tab's changes as they happen; reload it to see the
 latest saved state. In browsers without the Web Locks API every tab edits, and the last save
