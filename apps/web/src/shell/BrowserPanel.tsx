@@ -332,6 +332,7 @@ export function BrowserPanel({
                 </Folder>
                 <Folder
                   label="Origin"
+                  view
                   icon={<ToolIcon name="axis" category="construct" size={16} />}
                   eye={{
                     visible: originShown,
@@ -484,6 +485,7 @@ export function BrowserPanel({
                 {(section || overhang || thickness || jointCheck) && (
                   <Folder
                     label="Analysis"
+                    view
                     icon={<ToolIcon name="section" category="inspect" size={16} />}
                     eye={{
                       visible: Boolean(
@@ -1826,8 +1828,14 @@ export function Folder({
   dropTarget,
   rename,
   onSelect,
+  view,
   children,
 }: {
+  /**
+   * What the folder shows and hides is view state, not the design's (the
+   * origin, the analyses): its eye and its menu work in a read-only tab too.
+   */
+  view?: boolean;
   /** Listed inside another folder: one level deeper. */
   nested?: boolean;
   /** Extra `data-*` attributes on the row's `li`. */
@@ -1876,12 +1884,14 @@ export function Folder({
         onDone={() => setRenaming(false)}
       />
     ) : null;
+  const refused = useChangeKeys();
   const onLabelKey = (event: KeyboardEvent) => {
-    if (event.key === 'F2' && rename) {
-      setRenaming(true);
-      event.preventDefault();
-      event.stopPropagation();
-    }
+    if (event.key !== 'F2' || !rename) return;
+    // A read-only tab says why it doesn't rename.
+    if (refused(event)) return;
+    setRenaming(true);
+    event.preventDefault();
+    event.stopPropagation();
   };
   const chevron = (
     <span className="text-muted">
@@ -1970,6 +1980,7 @@ export function Folder({
       )}
       {eye && (
         <EyeToggle
+          view={view}
           name={`all ${label.toLowerCase()}`}
           visible={eye.visible}
           onToggle={eye.onToggle}
@@ -1985,7 +1996,11 @@ export function Folder({
       {...attrs}
       className={`${nested ? 'pl-3' : ''} ${dimmed ? 'opacity-50' : ''}`.trim() || undefined}
     >
-      <BrowserMenu label={`${label} menu`} trigger={header} disabled={renaming}>
+      <ContextMenu
+        label={`${label} menu`}
+        trigger={header}
+        disabled={renaming || (!view && readOnly !== undefined)}
+      >
         {rename && (
           <MenuItem
             icon={<TextCursorInput size={14} />}
@@ -2010,7 +2025,7 @@ export function Folder({
           </MenuItem>
         )}
         {menu}
-      </BrowserMenu>
+      </ContextMenu>
       {open && <ul className="pb-1">{children}</ul>}
     </li>
   );
