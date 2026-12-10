@@ -1,7 +1,9 @@
 import { createDocument, type DocumentId } from '@extrudo/core';
 import { memoryProjectStore } from '@extrudo/storage';
 import { describe, expect, it } from 'vitest';
-import { memoryRescue, recoverRescued, webRescue } from './rescue';
+import { createEditingTabs } from '../project/editingTab';
+import { fakeChannelHub, fakeLockManager } from '../project/editingTabTesting';
+import { memoryRescue, recoverRescue, recoverRescued, webRescue } from './rescue';
 
 function fakeStorage(fail = false): Storage {
   const values = new Map<string, string>();
@@ -66,5 +68,46 @@ describe('recoverRescued', () => {
     expect([...rescue.copies.keys()]).toEqual([doc.id as DocumentId]);
     expect(await recoverRescued(projects, rescue)).toEqual([doc.id]);
     expect(rescue.copies.size).toBe(0);
+  });
+
+  it('leaves the copy of a design another tab holds, and recovers the others (ADR-0170)', async () => {
+    const projects = memoryProjectStore();
+    const rescue = memoryRescue();
+    const held = createDocument({ name: 'Held' });
+    const free = createDocument({ name: 'Free' });
+    await projects.save({ ...held, name: 'Held, saved later' });
+    await projects.save(free);
+    rescue.put(held);
+    rescue.put({ ...free, name: 'Free v2' });
+    // Another tab edits `held`: its newer save must not get the older copy.
+    const manager = fakeLockManager();
+    const hub = fakeChannelHub();
+    const tab = () =>
+      createEditingTabs({ locks: manager.tab(), channel: hub.channel(), tails: async () => {} });
+    expect(await tab().seat(held.id).claim()).toBe(true);
+
+    expect(await recoverRescued(projects, rescue, tab().ifFree)).toEqual([free.id]);
+    expect((await projects.load(held.id)).name).toBe('Held, saved later');
+    expect((await projects.load(free.id)).name).toBe('Free v2');
+    expect([...rescue.copies.keys()]).toEqual([held.id as DocumentId]);
+  });
+});
+
+describe('recoverRescue', () => {
+  it("saves one design's copy and drops it, and throws keeping it when the save fails", async () => {
+    const projects = memoryProjectStore();
+    const rescue = memoryRescue();
+    const doc = createDocument({ name: 'Plate' });
+    const other = createDocument({ name: 'Other' });
+    await projects.save(doc);
+    rescue.put({ ...doc, name: 'Plate v2' });
+    rescue.put(other);
+    const failing = { ...projects, save: () => Promise.reject(new Error('quota')) };
+    await expect(recoverRescue(failing, rescue, doc.id)).rejects.toThrow('quota');
+    expect(rescue.copies.size).toBe(2);
+    expect(await recoverRescue(projects, rescue, doc.id)).toBe(true);
+    expect((await projects.load(doc.id)).name).toBe('Plate v2');
+    expect([...rescue.copies.keys()]).toEqual([other.id as DocumentId]);
+    expect(await recoverRescue(projects, rescue, doc.id)).toBe(false);
   });
 });

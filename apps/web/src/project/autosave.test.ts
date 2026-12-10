@@ -59,20 +59,25 @@ describe('autosave', () => {
     expect(thumbnail).toHaveBeenCalledTimes(1);
   });
 
-  it('counts as stored once a version it was storing has landed; the home screen does not wait for it (ADR-0170)', async () => {
-    const { autosaver } = await setup();
+  it('counts as stored once a version it was storing has landed; the home screen does not wait for it, nor another design (ADR-0170)', async () => {
+    const { autosaver, store } = await setup();
+    const other = await setup();
+    const id = store.getState().doc.id;
     let land = () => {};
     const landed = new Promise<void>((r) => {
       land = r;
     });
     void autosaver.storeWith(() => landed);
     closeAutosaver(autosaver);
+    // Another design's version that never lands holds up only that design.
+    void other.autosaver.storeWith(() => new Promise(() => {}));
+    closeAutosaver(other.autosaver);
     let saved = false;
     let stored = false;
     void allSaved().then(() => {
       saved = true;
     });
-    void allStored().then(() => {
+    void allStored(id).then(() => {
       stored = true;
     });
     await vi.advanceTimersByTimeAsync(50);

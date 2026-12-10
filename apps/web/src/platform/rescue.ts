@@ -82,27 +82,54 @@ export function memoryRescue(): RescueStore & { copies: Map<string, string> } {
  * page went away, after any save that page could have finished. A copy that
  * isn't a readable document is dropped; one that fails to save is kept for
  * the next start. Resolves to the IDs it recovered.
+ *
+ * `under` runs each save while holding that design's editing lock, if no tab
+ * holds it (ADR-0170): false when another tab does, and then the copy is left
+ * to the tab that edits the design next, which recovers it before it reads
+ * the design (`recoverRescue`), so an older copy never lands on a newer save.
  */
 export async function recoverRescued(
   projects: ProjectStore,
   rescue: RescueStore,
+  under: (id: ProjectId, work: () => Promise<void>) => Promise<boolean> = async (_id, work) => {
+    await work();
+    return true;
+  },
 ): Promise<ProjectId[]> {
   const recovered: ProjectId[] = [];
-  for (const { id, raw } of rescue.list()) {
-    let doc: ExtrudoDocument;
+  for (const { id } of rescue.list()) {
     try {
-      doc = loadDocument(raw).doc;
-    } catch {
-      rescue.clear(id);
-      continue;
-    }
-    try {
-      await projects.save(doc);
-      rescue.clear(id);
-      recovered.push(doc.id);
+      await under(id, async () => {
+        if (await recoverRescue(projects, rescue, id)) recovered.push(id);
+      });
     } catch {
       // Kept: the next start tries again.
     }
   }
   return recovered;
+}
+
+/**
+ * Saves `id`'s rescue copy as its project and drops it (true); nothing when
+ * there is none, and an unreadable copy is dropped (false). Throws when the
+ * save fails (the copy is kept). A page that is to edit the design calls it while holding its
+ * editing lock, before it reads the design (ADR-0170).
+ */
+export async function recoverRescue(
+  projects: ProjectStore,
+  rescue: RescueStore,
+  id: ProjectId,
+): Promise<boolean> {
+  const copy = rescue.list().find((entry) => entry.id === id);
+  if (!copy) return false;
+  let doc: ExtrudoDocument;
+  try {
+    doc = loadDocument(copy.raw).doc;
+  } catch {
+    rescue.clear(id);
+    return false;
+  }
+  await projects.save(doc);
+  rescue.clear(id);
+  return true;
 }

@@ -98,19 +98,16 @@ export type DocumentStore = StoreApi<DocumentState>;
 
 export interface DocumentStoreOptions extends HistoryOptions {
   /**
-   * While it answers true, the document never changes (ADR-0170: a design
-   * being edited in another tab): every method that would change it or the
-   * undo history (`dispatch`, `amend`, `amendInto`, `undo`, `redo`,
-   * `revertTo`, the transactions, `replaceDocument`) changes nothing and
-   * throws nothing; `amendInto` and `revertTo` answer false and
-   * `reopenTransaction` undefined, and `onRefused` hears of it. Silent rather
+   * The document never changes (ADR-0170: a design being edited in another
+   * tab): every method that would change it or the undo history (`dispatch`,
+   * `amend`, `amendInto`, `undo`, `redo`, `revertTo`, the transactions,
+   * `replaceDocument`) changes nothing and throws nothing; `amendInto` and
+   * `revertTo` answer false and `reopenTransaction` undefined. Silent rather
    * than thrown, because the app makes changes of its own from store and
    * model subscriptions (naming new bodies, opening a folded group), where a
    * throw would cut the listeners after it short.
    */
-  readOnly?: () => boolean;
-  /** Called with the method's name each time `readOnly` refuses a change. */
-  onRefused?: (method: string) => void;
+  readOnly?: boolean;
 }
 
 export function createDocumentStore(
@@ -118,13 +115,7 @@ export function createDocumentStore(
   options: DocumentStoreOptions = {},
 ): DocumentStore {
   const history = new UndoHistory(options);
-  const { readOnly, onRefused } = options;
-  /** Whether a change is refused now (and says so). */
-  const refused = (method: string): boolean => {
-    if (!readOnly?.()) return false;
-    onRefused?.(method);
-    return true;
-  };
+  const refused = options.readOnly ?? false;
   const historyState = () => ({
     canUndo: history.canUndo,
     canRedo: history.canRedo,
@@ -168,14 +159,14 @@ export function createDocumentStore(
     doc: freeze(initial, true),
     ...historyState(),
     dispatch(command) {
-      if (refused('dispatch')) return;
+      if (refused) return;
       const { doc, patches, inversePatches } = applyCommand(get().doc, command);
       const step = history.record({ label: command.label, patches, inversePatches });
       set({ doc, ...historyState() });
       emit({ type: 'dispatch', command: command.type, label: command.label, step });
     },
     amend(command, options) {
-      if (refused('amend')) return;
+      if (refused) return;
       const { doc, patches, inversePatches } = applyCommand(get().doc, command);
       const relabel = options?.relabel ?? false;
       if (patches.length === 0) {
@@ -188,7 +179,7 @@ export function createDocumentStore(
       amended(command, undefined, true, step, relabel);
     },
     amendInto(stepId, command, options) {
-      if (refused('amendInto')) return false;
+      if (refused) return false;
       const { doc, patches, inversePatches } = applyCommand(get().doc, command);
       const relabel = options?.relabel ?? false;
       if (patches.length === 0) {
@@ -212,14 +203,14 @@ export function createDocumentStore(
       return history.hasStep(stepId);
     },
     undo() {
-      if (refused('undo')) return;
+      if (refused) return;
       const step = history.undoStepId;
       const label = history.undoLabel;
       set({ doc: history.undo(get().doc), ...historyState() });
       emit({ type: 'undo', step, label });
     },
     redo() {
-      if (refused('redo')) return;
+      if (refused) return;
       const step = history.redoStepId;
       const label = history.redoLabel;
       set({ doc: history.redo(get().doc), ...historyState() });
@@ -229,7 +220,7 @@ export function createDocumentStore(
       return history.canRevertTo(stepId);
     },
     revertTo(stepId) {
-      if (refused('revertTo')) return false;
+      if (refused) return false;
       if (!history.canRevertTo(stepId)) {
         emit({ type: 'revert', target: stepId, changed: false });
         return false;
@@ -239,20 +230,20 @@ export function createDocumentStore(
       return true;
     },
     beginTransaction(label, options) {
-      if (refused('beginTransaction')) return;
+      if (refused) return;
       history.begin(label, options?.reopen);
       set(historyState());
       emit({ type: 'begin', label, depth: history.depth });
     },
     commitTransaction() {
-      if (refused('commitTransaction')) return;
+      if (refused) return;
       const label = history.transactionLabel ?? '';
       const step = history.commit();
       set(historyState());
       emit({ type: 'commit', label, step, depth: history.depth });
     },
     reopenTransaction() {
-      if (refused('reopenTransaction')) return undefined;
+      if (refused) return undefined;
       const step = history.undoStepId;
       const tag = history.reopen();
       if (tag === undefined) return undefined;
@@ -261,13 +252,13 @@ export function createDocumentStore(
       return tag;
     },
     cancelTransaction() {
-      if (refused('cancelTransaction')) return;
+      if (refused) return;
       const label = history.transactionLabel ?? '';
       set({ doc: history.cancel(get().doc), ...historyState() });
       emit({ type: 'cancel', label, depth: history.depth });
     },
     replaceDocument(doc) {
-      if (refused('replaceDocument')) return;
+      if (refused) return;
       history.clear();
       set({ doc: freeze(doc, true), ...historyState() });
       emit({ type: 'replace' });

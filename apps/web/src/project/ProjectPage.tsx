@@ -12,7 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { startLongTaskObserver } from '../debug/longTasks';
 import { Button, LogoMark, useToasts } from '../design-system';
 import { requestTutorial } from '../onboarding/state';
-import type { Platform } from '../platform';
+import { type Platform, recoverRescue } from '../platform';
 import { HOME_HREF, navigate, projectHref } from '../routes';
 import type { FileActions } from '../shell/AppBar';
 import { AppShell } from '../shell/AppShell';
@@ -45,6 +45,7 @@ import {
 } from './autosave';
 import { EditingNotice } from './EditingNotice';
 import { ALWAYS_EDITING, type EditingSeat, TAKE_OVER_REFUSED } from './editingTab';
+import { storeThenHandOver } from './handOver';
 import { settledForOpen } from './linkedClosing';
 import { READ_ONLY_TEXT, readOnlyAutosaver, readOnlyPlatform } from './readOnly';
 import { useLinkedFolder } from './useLinkedFolder';
@@ -72,23 +73,24 @@ async function readProject(platform: Platform, id: ProjectId) {
   return { doc, hasThumbnail: !!summary?.hasThumbnail };
 }
 
+/**
+ * The stored design, for a page that is to edit it and holds its editing lock:
+ * first what its closed pages still save and write to the linked file, then
+ * a rescue copy left behind goes into storage (ADR-0170: only a tab holding
+ * the lock does that, and before it reads), so what it reads is the newest.
+ */
+async function readToEdit(platform: Platform, id: ProjectId, goesOn: () => boolean) {
+  // A project that was just closed may still be saving, and writing its
+  // linked file (ADR-0065, amendment of 2026-12-09: opened again). A page
+  // that went away meanwhile overtakes nothing.
+  await settledForOpen(id, goesOn);
+  if (platform.editingTabs) await recoverRescue(platform.projects, platform.rescue, id);
+  return readProject(platform, id);
+}
+
 let generations = 0;
 /** A new editor's key part: every role change closes the old editor. */
 const nextGeneration = () => ++generations;
-
-/**
- * Whether an editor's document may change: frozen from a take-over's start,
- * or from the beginning on a read-only page (ADR-0170).
- */
-function createFreeze(frozen: boolean) {
-  let on = frozen;
-  return {
-    frozen: () => on,
-    set(next: boolean) {
-      on = next;
-    },
-  };
-}
 
 /** `#/p/<id>`: loads a project and opens it in the shell, with autosave (P0-08). */
 export function ProjectPage({ id, platform }: { id: string; platform: Platform }) {
@@ -109,14 +111,15 @@ export function ProjectPage({ id, platform }: { id: string; platform: Platform }
     (async () => {
       const editing = await seat.claim();
       if (cancelled) return;
-      // A project that was just closed may still be saving, and writing its
-      // linked file (ADR-0065, amendment of 2026-12-09: opened again). A page
-      // that went away meanwhile overtakes nothing.
-      if (editing) await settledForOpen(projectId, () => !cancelled);
-      const read = await readProject(platform, projectId);
+      const read = editing
+        ? await readToEdit(platform, projectId, () => !cancelled)
+        : await readProject(platform, projectId);
       if (!cancelled) setLoaded({ kind: 'ready', ...read, editing, generation: nextGeneration() });
     })().catch((error: unknown) => {
-      if (!cancelled) setLoaded({ kind: 'error', message: describeError(error) });
+      if (cancelled) return;
+      // "Couldn't open this design" holds no lock: another tab may edit it.
+      seat.close();
+      setLoaded({ kind: 'error', message: describeError(error) });
     });
     return () => {
       cancelled = true;
@@ -124,14 +127,22 @@ export function ProjectPage({ id, platform }: { id: string; platform: Platform }
     };
   }, [id, platform]);
 
+  /** The read-only page's open for editing on its way: asked once, however often. */
+  const opening = useRef<Promise<void> | undefined>(undefined);
   /** This page holds the lock now ("Edit here", a take-over): it opens the design as stored. */
-  const editNow = useCallback(async () => {
-    const projectId = id as ProjectId;
+  const editNow = useCallback(() => {
+    if (opening.current) return opening.current;
     const goesOn = live.current;
-    await settledForOpen(projectId, goesOn);
-    const read = await readProject(platform, projectId);
-    if (goesOn())
-      setLoaded({ kind: 'ready', ...read, editing: true, generation: nextGeneration() });
+    const run = readToEdit(platform, id as ProjectId, goesOn)
+      .then((read) => {
+        if (goesOn())
+          setLoaded({ kind: 'ready', ...read, editing: true, generation: nextGeneration() });
+      })
+      .finally(() => {
+        opening.current = undefined;
+      });
+    opening.current = run;
+    return run;
   }, [id, platform]);
 
   /**
@@ -212,9 +223,8 @@ function ProjectEditor({
     () => (editing ? fullPlatform : readOnlyPlatform(fullPlatform, doc.id)),
     [editing, fullPlatform, doc.id],
   );
-  /** True from a take-over's start: the document changes no more (ADR-0170). */
-  const freeze = useMemo(() => createFreeze(!editing), [editing]);
-  const store = useMemo(() => createDocumentStore(doc, { readOnly: freeze.frozen }), [doc, freeze]);
+  // Read-only: the document never changes, whatever asks (ADR-0170).
+  const store = useMemo(() => createDocumentStore(doc, { readOnly: !editing }), [doc, editing]);
   const session = useMemo(() => createSessionStore(), []);
   const model = useMemo(() => createModelStore<BodyMesh>(), []);
   // A font the user added to this design comes from its attachment (P4-03b,
@@ -254,7 +264,7 @@ function ProjectEditor({
   const linkNow = linked.linkNow;
   const adopt = linked.adopt;
   useFirstThumbnail(doc.id, hasThumbnail || !editing, viewport, platform);
-  useEditingRole({ seat, editing, handedOver, autosave, store, freeze, onHandOver });
+  useEditingRole({ seat, editing, handedOver, autosave, store, onHandOver, onEdit, notify: push });
   // What opening needed to leave out (a file from a newer Extrudo, P3-13): long, so it stays a while.
   useEffect(() => {
     for (const notice of takeOpenNotices(doc.id))
@@ -320,21 +330,21 @@ function ProjectEditor({
     [platform, autosave, doc.id, store, push, linkNow, adopt],
   );
 
-  // A read-only tab's notice and its two ways to edit here (ADR-0170).
+  // A read-only tab's notice and its two ways to edit here (ADR-0170): once
+  // either makes this page the editing one, `useEditingRole` opens the design.
   const takeOver = useCallback(() => {
     seat
       .takeOver()
       .then((result) => {
-        if (result === 'granted') return onEdit();
         if (result === 'cannot-save' || result === 'no-answer') {
           push('info', TAKE_OVER_REFUSED[result]);
         }
       })
       .catch((error: unknown) => push('error', describeError(error)));
-  }, [seat, onEdit, push]);
+  }, [seat, push]);
   const editHere = useCallback(() => {
-    if (seat.editHere()) onEdit().catch((error: unknown) => push('error', describeError(error)));
-  }, [seat, onEdit, push]);
+    seat.editHere();
+  }, [seat]);
 
   if (!autosave) return null;
   return (
@@ -430,14 +440,16 @@ function useAutosave(
 }
 
 /**
- * The page's part in a take-over (ADR-0170). Editing: "Edit here instead" in
- * another tab asks this page to hand over. It does only when it can store
- * its changes: an autosave in error refuses. Otherwise the document freezes,
- * autosave stores it (and any version on its way), and the page is replaced
- * by a read-only one of that same document, so the editor closes the way
- * leaving the page closes it (its last save, its linked file's last write;
- * an open feature dialog ends unapplied, an open sketch is stored as drawn so
- * far). Read-only after a take-over: the lock goes once that close has ended.
+ * The page's part in the design's editing (ADR-0170). Editing: "Edit here
+ * instead" in another tab asks this page to hand over (`storeThenHandOver`:
+ * it does once it has checked saving works, and then turns read-only, which
+ * closes the editor the way leaving the page closes it: an open feature
+ * dialog ends unapplied, an open sketch stays as drawn so far, and the last
+ * save and linked write store the rest). Read-only after a take-over: the lock
+ * goes once that close has ended. Read-only: once the seat says this page
+ * edits ("Edit here", a take-over granted, also late), the stored design is
+ * read and edited; if that fails, back to "The other tab was closed." with
+ * the reason.
  */
 function useEditingRole({
   seat,
@@ -445,39 +457,42 @@ function useEditingRole({
   handedOver,
   autosave,
   store,
-  freeze,
   onHandOver,
+  onEdit,
+  notify,
 }: {
   seat: EditingSeat;
   editing: boolean;
   handedOver: boolean;
   autosave: Autosaver | undefined;
   store: DocumentStore;
-  freeze: { set(frozen: boolean): void };
   onHandOver(doc: ExtrudoDocument): void;
+  onEdit(): Promise<void>;
+  notify(kind: 'error', message: string): void;
 }) {
   useEffect(() => {
     if (!editing || !autosave) return;
-    return seat.onTakeOver(async (request) => {
-      if (autosave.getState().status === 'error') return false;
-      freeze.set(true);
-      await autosave.flush();
-      await autosave.storesSettled();
-      // Couldn't store, or took so long the asking tab gave up: edits go on here.
-      if (autosave.getState().status === 'error' || !request.inTime()) {
-        freeze.set(false);
-        return false;
-      }
-      request.accept();
-      onHandOver(store.getState().doc);
-      return true;
-    });
-  }, [seat, editing, autosave, store, freeze, onHandOver]);
+    return seat.onTakeOver(storeThenHandOver({ autosave, store, onHandOver }));
+  }, [seat, editing, autosave, store, onHandOver]);
   // After the commit that closed the editing editor: its cleanups have
   // registered their saves and linked work, which the lock now waits for.
+  // Before the effect below, which must see the role this sets.
   useEffect(() => {
     if (handedOver) seat.handOver();
   }, [seat, handedOver]);
+  useEffect(() => {
+    if (editing) return;
+    const edit = () => {
+      onEdit().catch((error: unknown) => {
+        seat.back();
+        notify('error', describeError(error));
+      });
+    };
+    if (seat.getState().role === 'editing') edit();
+    return seat.subscribe((now, before) => {
+      if (now.role === 'editing' && before.role !== 'editing') edit();
+    });
+  }, [seat, editing, onEdit, notify]);
 }
 
 /** A project without a thumbnail (a new one) gets one once the viewport has drawn. */

@@ -89,6 +89,8 @@ export const AUTOSAVE_DELAY = 800;
 
 /** Every autosaver that hasn't been disposed of: what `saveEverything` flushes. */
 const live = new Set<Autosaver>();
+/** The design each autosaver saves: what `allStored(id)` picks by. */
+const designs = new WeakMap<Autosaver, () => ProjectId>();
 
 export function createAutosaver(options: AutosaveOptions): Autosaver {
   const { store, projects } = options;
@@ -201,6 +203,7 @@ export function createAutosaver(options: AutosaveOptions): Autosaver {
     },
   });
   live.add(autosaver);
+  designs.set(autosaver, () => store.getState().doc.id);
   return autosaver;
 }
 
@@ -307,10 +310,11 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-const pending = new Set<Promise<void>>();
+/** Closing autosavers' last saves, by design. */
+const pending = new Map<Promise<void>, ProjectId | undefined>();
 
-/** Versions closed pages were still storing (`storeWith`): what `allStored` waits for too. */
-const storing = new Set<Promise<void>>();
+/** Versions closed pages were still storing (`storeWith`), by design: what `allStored` waits for too. */
+const storing = new Map<Promise<void>, ProjectId | undefined>();
 
 /**
  * Flushes and disposes of an autosaver without waiting, for when its page
@@ -318,6 +322,7 @@ const storing = new Set<Promise<void>>();
  * `allStored()` also for a version the page was still storing.
  */
 export function closeAutosaver(autosaver: Autosaver): void {
+  const id = designs.get(autosaver)?.();
   const done = autosaver
     .flush()
     .catch(() => {})
@@ -325,12 +330,12 @@ export function closeAutosaver(autosaver: Autosaver): void {
       autosaver.dispose();
       pending.delete(done);
     });
-  pending.add(done);
+  pending.set(done, id);
   const versions = autosaver
     .storesSettled()
     .catch(() => {})
     .finally(() => storing.delete(versions));
-  storing.add(versions);
+  storing.set(versions, id);
 }
 
 /**
@@ -345,15 +350,18 @@ export async function saveEverything(): Promise<boolean> {
 
 /** Resolves once every closing autosaver has finished its last save. */
 export async function allSaved(): Promise<void> {
-  await Promise.all([...pending]);
+  await Promise.all([...pending.keys()]);
 }
 
 /**
- * Resolves once every closing autosaver has finished its last save and every
- * version its page was still storing has landed (a version writes the design
- * too), with no bound: the next editing tab of a design (ADR-0170) waits for
- * it. The home screen and an open in the same tab wait for `allSaved` only.
+ * Resolves once every closing autosaver of `id` has finished its last save and
+ * every version its page was still storing has landed (a version writes the
+ * design too), with no bound: the next editing tab of a design (ADR-0170)
+ * waits for it, and not for another design's. The home screen and an open in
+ * the same tab wait for `allSaved` only.
  */
-export async function allStored(): Promise<void> {
-  await Promise.all([...pending, ...storing]);
+export async function allStored(id: ProjectId): Promise<void> {
+  const of = (tasks: Map<Promise<void>, ProjectId | undefined>) =>
+    [...tasks].filter(([, design]) => design === id).map(([task]) => task);
+  await Promise.all([...of(pending), ...of(storing)]);
 }

@@ -1821,7 +1821,6 @@ function Shell({
   // registered while the shell is mounted, desktop only.
   useAgentHost({
     enabled: platform.agent !== undefined,
-    readOnly,
     store,
     session,
     model,

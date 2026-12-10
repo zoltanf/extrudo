@@ -2,7 +2,10 @@
  * Test doubles for the editing tab (ADR-0170): a lock manager shared by fake
  * tabs, with the Web Locks rules the module relies on (exclusive locks, a
  * first-come queue, `ifAvailable`, `signal`, `query`, and a closed tab's locks
- * let go of), and a channel between them that can drop messages.
+ * let go of), and a channel between them that can drop messages. As in the
+ * spec's "grantable", a request is granted at once only when nobody holds the
+ * lock and nobody waits for it: `ifAvailable` answers null behind a queued
+ * request too, and a request with an aborted signal is rejected.
  */
 import type { TabChannel, TabLocks, TabMessage } from './editingTab';
 
@@ -39,14 +42,16 @@ export function fakeLockManager() {
       if (holders.get(name)?.client === client) holders.delete(name);
       next(name);
     };
-    void Promise.race([
+    // As in the spec, the lock is let go of when the callback's promise
+    // settles, before the request's promise does.
+    const ended = Promise.race([
       result.then(
         () => {},
         () => {},
       ),
       done,
     ]).then(free);
-    return result;
+    return ended.then(() => result);
   };
 
   return {
@@ -57,11 +62,15 @@ export function fakeLockManager() {
         client,
         request(name, options, callback) {
           if (dead.has(client)) return new Promise(() => {});
-          if (!holders.has(name)) return run(name, client, callback);
+          if (options.signal?.aborted) {
+            return Promise.reject(new DOMException('Aborted', 'AbortError'));
+          }
+          const queue = queues.get(name) ?? [];
+          queues.set(name, queue);
+          // Grantable (the spec's word): nobody holds it and nobody waits for it.
+          if (!holders.has(name) && queue.length === 0) return run(name, client, callback);
           if (options.ifAvailable) return Promise.resolve().then(() => callback(null));
           return new Promise((resolve, reject) => {
-            const queue = queues.get(name) ?? [];
-            queues.set(name, queue);
             const waiter: Waiter = {
               client,
               grant: () => run(name, client, callback).then(resolve, reject),
@@ -101,10 +110,14 @@ export function fakeLockManager() {
   };
 }
 
-/** A channel between fake tabs; `drop` loses every message from then on. */
+/**
+ * A channel between fake tabs; `drop` loses every message from then on, and
+ * `delay(ms)` delivers each later by that much (a timer).
+ */
 export function fakeChannelHub() {
   const tabs = new Set<Set<(message: TabMessage) => void>>();
   let dropping = false;
+  let lag = 0;
   return {
     channel(): TabChannel & { close(): void } {
       const listeners = new Set<(message: TabMessage) => void>();
@@ -114,7 +127,10 @@ export function fakeChannelHub() {
           if (dropping) return;
           for (const other of tabs) {
             if (other === listeners) continue;
-            for (const listener of other) queueMicrotask(() => listener(message));
+            for (const listener of other) {
+              if (lag > 0) setTimeout(() => listener(message), lag);
+              else queueMicrotask(() => listener(message));
+            }
           }
         },
         listen(listener) {
@@ -126,6 +142,9 @@ export function fakeChannelHub() {
     },
     drop() {
       dropping = true;
+    },
+    delay(ms: number) {
+      lag = ms;
     },
   };
 }

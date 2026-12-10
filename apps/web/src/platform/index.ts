@@ -255,15 +255,17 @@ export async function webPlatform(): Promise<Platform> {
   // for): the notice has done its job.
   if (waiting !== undefined) dismiss(waiting);
   const projects = closedStorage(opened, STORAGE_CLOSED_TEXT);
-  const rescue = webRescue();
-  await recoverRescued(opened, rescue);
-  // Only where the browser can: the folder's handle lives in the project's own
-  // IndexedDB database, through the store that opened it.
-  const folders = folderAccess() ? webFolders(opened.handles) : undefined;
   // A tab that stopped editing a design lets the next one in only once its
   // closing autosaver (a version it stored included) and its linked-file work
   // have ended (ADR-0170).
-  const editingTabs = webEditingTabs((id) => Promise.all([allStored(), linkedEnded(id)]));
+  const editingTabs = webEditingTabs((id) => Promise.all([allStored(id), linkedEnded(id)]));
+  const rescue = webRescue();
+  // A design another tab holds keeps its copy: that tab, or the next to edit
+  // the design, recovers it before reading the design (ADR-0170).
+  await recoverRescued(opened, rescue, editingTabs?.ifFree);
+  // Only where the browser can: the folder's handle lives in the project's own
+  // IndexedDB database, through the store that opened it.
+  const folders = folderAccess() ? webFolders(opened.handles) : undefined;
   return {
     preferences: webPreferences(),
     projects,
@@ -339,7 +341,13 @@ export {
   type RenderProgress,
   type RenderResult,
 } from './render';
-export { memoryRescue, type RescueStore, recoverRescued, webRescue } from './rescue';
+export {
+  memoryRescue,
+  type RescueStore,
+  recoverRescue,
+  recoverRescued,
+  webRescue,
+} from './rescue';
 export { offlineSupported, registerServiceWorker } from './serviceWorker';
 export {
   type OpenInSlicer,

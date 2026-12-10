@@ -44,8 +44,6 @@ import { type AgentBody, type AgentHost, type AgentSheetKernel, registerAgentHos
 
 export interface AgentShell {
   enabled: boolean;
-  /** Read-only (ADR-0170): why the design can't change here; the change tools say it. */
-  readOnly?: string | undefined;
   store: DocumentStore;
   session: SessionStore;
   model: ModelStore<unknown>;
@@ -102,7 +100,6 @@ function createShellHost(designId: string, current: { current: AgentShell }): Ag
   const command = (id: string) => shell().commands.find((c) => c.id === id);
   return {
     designId,
-    readOnly: () => shell().readOnly,
     store: shell().store,
     session: shell().session,
     model: shell().model,
