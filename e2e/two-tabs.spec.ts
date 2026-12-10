@@ -11,8 +11,26 @@ test.use({ viewport: { width: 1440, height: 900 } });
 test.describe.configure({ timeout: 90_000 });
 
 const READ_ONLY = 'This tab is read-only: the design is open for editing in another tab.';
-/** A take-over waits 1.5 s for its answer rather than 3 (the app's test hook may only shorten it). */
-const ANSWER_SOONER = 'window.__extrudoTakeOverMs = 1500';
+/**
+ * A take-over waits 2.5 s for its answer rather than 3 (the app's test hook may only shorten
+ * it): what the editing tab does before it answers (a flush, a store) has room on a busy runner.
+ */
+const ANSWER_MS = 2500;
+const ANSWER_SOONER = `window.__extrudoTakeOverMs = ${ANSWER_MS}`;
+/** The tab's "handing over" messages arrive this much later than they are sent, past its answer bound. */
+const LATE_HAND_OVER = `(() => {
+  const own = Object.getOwnPropertyDescriptor(BroadcastChannel.prototype, 'onmessage');
+  Object.defineProperty(BroadcastChannel.prototype, 'onmessage', {
+    configurable: true,
+    get() { return own.get.call(this); },
+    set(listener) {
+      own.set.call(this, (event) => {
+        if (event.data?.type === 'handing-over') setTimeout(() => listener.call(this, event), ${ANSWER_MS + 1500});
+        else listener.call(this, event);
+      });
+    },
+  });
+})()`;
 
 let errors: string[] = [];
 test.beforeEach(() => {
@@ -526,10 +544,12 @@ test('a failed load on "Edit here" goes back to the notice; a design that could 
   await expect(pill(four)).toHaveCount(0);
 });
 
-test('a take-over waits for the linked file write of the tab that hands over', async ({
-  page,
-  context,
-}) => {
+/**
+ * A design "Clip" saved to a linked folder, open in a second tab (with `scripts`), whose
+ * editing tab's writes of the linked file now hang (its project's saves work), renamed
+ * "Clip v2" since.
+ */
+async function hangingLinkedWrite(page: Page, context: BrowserContext, scripts: string[]) {
   watchErrors(page);
   await page.addInitScript(folderStub);
   await page.goto('./');
@@ -551,19 +571,25 @@ test('a take-over waits for the linked file write of the tab that hands over', a
       })()`),
     )
     .toEqual(['Clip.extrudo']);
-  const two = await openTab(context, page.url(), [folderStub, ANSWER_SOONER]);
+  const two = await openTab(context, page.url(), [folderStub, ...scripts]);
   await expect(notice(two)).toHaveAttribute('data-editing-notice', 'elsewhere');
-
-  // The editing tab's writes of the linked file hang; its project's saves work.
   await writes(page, 'hang', 'Clip.extrudo');
   await rename(page, 'Clip v2');
   await expect(saveStatus(page)).toHaveText('Saved');
+  return two;
+}
+
+test('a take-over waits for the linked file write of the tab that hands over', async ({
+  page,
+  context,
+}) => {
+  const two = await hangingLinkedWrite(page, context, [ANSWER_SOONER]);
   await notice(two).getByRole('button', { name: 'Edit here instead' }).click();
   await expect(notice(page)).toHaveAttribute('data-editing-notice', 'elsewhere');
   await expect.poll(() => page.evaluate('window.__hung === true')).toBe(true);
   // The tab that handed over still writes the file: the asking tab waits, read-only, past its
   // answer bound (it was answered).
-  await two.waitForTimeout(2000);
+  await two.waitForTimeout(ANSWER_MS + 1000);
   await expect(pill(two)).toBeVisible();
   await expect(notice(two).getByRole('button', { name: 'Edit here instead' })).toHaveAttribute(
     'aria-busy',
@@ -572,4 +598,25 @@ test('a take-over waits for the linked file write of the tab that hands over', a
   await page.evaluate('window.__release()');
   await expect(two.getByRole('button', { name: 'Project name: Clip v2. Rename' })).toBeVisible();
   await expect(pill(two)).toHaveCount(0);
+});
+
+test('a hand-over answered after "didn\'t answer" still makes the asker the editing tab: the toast goes, focus moves to the name', async ({
+  page,
+  context,
+}) => {
+  // The tab that hands over still writes the linked file when the asker's bound ends, and its
+  // "handing over" reaches the asker only after that bound.
+  const two = await hangingLinkedWrite(page, context, [ANSWER_SOONER, LATE_HAND_OVER]);
+  const button = notice(two).getByRole('button', { name: 'Edit here instead' });
+  await button.click();
+  await expect(notice(page)).toHaveAttribute('data-editing-notice', 'elsewhere');
+  const refused = two.getByText("The other tab didn't answer. This tab stays read-only.");
+  await expect(refused).toBeVisible({ timeout: 10_000 });
+  // The late answer: the asker waits for the lock again, busy.
+  await expect(button).toHaveAttribute('aria-busy', 'true', { timeout: 10_000 });
+  await page.evaluate('window.__release()');
+  await expect(two.getByRole('button', { name: 'Project name: Clip v2. Rename' })).toBeVisible();
+  // Gone before its own lifetime (6 s) would end it.
+  await expect(refused).toHaveCount(0, { timeout: 1000 });
+  await expect(nameButton(two)).toBeFocused();
 });

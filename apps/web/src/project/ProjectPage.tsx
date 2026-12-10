@@ -42,7 +42,7 @@ import {
   createAutosaver,
   modelSettled,
 } from './autosave';
-import { EditingNotice, takeNoticeFocus } from './EditingNotice';
+import { EditingNotice, noticeFocusAfterEdit, takeNoticeFocus } from './EditingNotice';
 import { ALWAYS_EDITING, type EditingSeat, TAKE_OVER_REFUSED } from './editingTab';
 import { storeThenHandOver } from './handOver';
 import { beforeLeaving, pageWrites } from './leaving';
@@ -333,6 +333,7 @@ function ProjectEditor({
 
   // A read-only tab's notice and its two ways to edit here (ADR-0170): once
   // either makes this page the editing one, `useEditingRole` opens the design.
+  const refused = useRef<number[]>([]);
   const takeOver = useCallback(() => {
     seat
       .takeOver()
@@ -340,7 +341,7 @@ function ProjectEditor({
         if (result === 'granted') return;
         // No change of role: nothing to move focus to afterwards.
         takeNoticeFocus();
-        if (result !== 'none') push('info', TAKE_OVER_REFUSED[result]);
+        if (result !== 'none') refused.current.push(push('info', TAKE_OVER_REFUSED[result]));
       })
       .catch((error: unknown) => {
         takeNoticeFocus();
@@ -350,6 +351,17 @@ function ProjectEditor({
   const editHere = useCallback(() => {
     seat.editHere();
   }, [seat]);
+  // A refused take-over's answer can still come, late (ADR-0170 rule 8): once this tab edits
+  // after all, the refusal is wrong, and focus goes to the design's name as after any grant.
+  useEffect(() => {
+    if (editing) return;
+    return seat.subscribe((now, before) => {
+      if (now.role !== 'editing' || before.role === 'editing') return;
+      if (refused.current.length === 0) return;
+      for (const toast of refused.current.splice(0)) dismiss(toast);
+      noticeFocusAfterEdit();
+    });
+  }, [seat, editing, dismiss]);
 
   if (!autosave) return null;
   return (

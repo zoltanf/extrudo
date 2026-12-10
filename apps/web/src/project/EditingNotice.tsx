@@ -27,6 +27,11 @@ export function takeNoticeFocus(): boolean {
   return was;
 }
 
+/** The page became the editing one from the notice's button after all (a late answer). */
+export function noticeFocusAfterEdit(): void {
+  focusAfterEdit = true;
+}
+
 export function EditingNotice({
   seat,
   onTakeOver,

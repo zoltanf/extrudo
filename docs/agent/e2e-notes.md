@@ -3361,8 +3361,15 @@ Moved out of `CLAUDE.md` on 2026-10-12. Read the entries for the specs you write
   (the e2e tsconfig has no DOM lib: in-page code goes in strings). Failing or hanging writes:
   patch `FileSystemFileHandle.prototype.createWritable` in the page (`writes(page, …)` in
   `helpers.ts`, shared with the cache spec); "Couldn't save" retries on a click. A take-over's
-  answer wait is shortened to 1.5 s with the init script `window.__extrudoTakeOverMs = 1500` on
-  the asking tab (it may only shorten `TAKE_OVER_ANSWER_MS`). **Trap:** `Page.setWebLifecycleState` "frozen" on one
+  answer wait is shortened to 2.5 s (`ANSWER_MS`) with the init script
+  `window.__extrudoTakeOverMs = 2500` on the asking tab (it may only shorten
+  `TAKE_OVER_ANSWER_MS`; shorter left the editing tab too little time to answer on CI); a wait
+  that must outlast it uses `ANSWER_MS + 1000`. A late "handing over" is made by the init script
+  `LATE_HAND_OVER` on the asking tab: it wraps `BroadcastChannel.prototype.onmessage`'s setter
+  and delivers `handing-over` messages `ANSWER_MS + 1500` late; with the hanging linked write
+  (`hangingLinkedWrite`) the lock comes only after the toast, so the late answer is what makes
+  the tab edit. The refused toast lives 6 s (`TOAST_LIFETIME_MS`): check it is gone right after
+  the tab edits, with a short timeout. **Trap:** `Page.setWebLifecycleState` "frozen" on one
   page froze its sibling page too (same renderer process), so "does not answer" is tested with a
   write that hangs past `TAKE_OVER_ANSWER_MS` instead. The same-tab test records any read-only
   flash with a `MutationObserver` and navigates by `location.hash` (the logo is
