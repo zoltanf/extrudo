@@ -43,7 +43,7 @@ import {
   createAutosaver,
   modelSettled,
 } from './autosave';
-import { EditingNotice } from './EditingNotice';
+import { EditingNotice, takeNoticeFocus } from './EditingNotice';
 import { ALWAYS_EDITING, type EditingSeat, TAKE_OVER_REFUSED } from './editingTab';
 import { storeThenHandOver } from './handOver';
 import { settledForOpen } from './linkedClosing';
@@ -265,6 +265,12 @@ function ProjectEditor({
   const adopt = linked.adopt;
   useFirstThumbnail(doc.id, hasThumbnail || !editing, viewport, platform);
   useEditingRole({ seat, editing, handedOver, autosave, store, onHandOver, onEdit, notify: push });
+  // Edited from the read-only notice's button, which went away with the notice: focus goes
+  // to the design's name, now a button that renames it.
+  useEffect(() => {
+    if (!editing || !autosave || !takeNoticeFocus()) return;
+    document.querySelector<HTMLElement>('[data-title-group] button')?.focus();
+  }, [editing, autosave]);
   // What opening needed to leave out (a file from a newer Extrudo, P3-13): long, so it stays a while.
   useEffect(() => {
     for (const notice of takeOpenNotices(doc.id))
@@ -337,6 +343,7 @@ function ProjectEditor({
       .takeOver()
       .then((result) => {
         if (result === 'cannot-save' || result === 'no-answer') {
+          takeNoticeFocus();
           push('info', TAKE_OVER_REFUSED[result]);
         }
       })
@@ -484,6 +491,7 @@ function useEditingRole({
     if (editing) return;
     const edit = () => {
       onEdit().catch((error: unknown) => {
+        takeNoticeFocus();
         seat.back();
         notify('error', describeError(error));
       });

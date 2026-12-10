@@ -429,17 +429,24 @@ function ReadOnlyPill({
 }) {
   const pill = (
     <span
-      className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-warning/15 px-2 text-sm font-medium text-warning"
+      className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-warning/15 px-2 text-sm font-medium text-warning focus-visible:outline-2 focus-visible:outline-accent"
       data-read-only-pill={probe ? undefined : ''}
-      tabIndex={probe ? undefined : -1}
+      // Reachable by keyboard: focus shows the hint, and screen readers read it as its description.
+      tabIndex={probe ? undefined : 0}
+      aria-describedby={probe ? undefined : 'read-only-hint'}
     >
       <Lock size={13} strokeWidth={2.25} aria-hidden="true" />
       {probe ? (
         <span>Read-only</span>
       ) : (
-        <span role="status" aria-label="Save status" className={compact ? 'sr-only' : ''}>
-          Read-only
-        </span>
+        <>
+          <span role="status" aria-label="Save status" className={compact ? 'sr-only' : ''}>
+            Read-only
+          </span>
+          <span id="read-only-hint" className="sr-only">
+            {hint}
+          </span>
+        </>
       )}
     </span>
   );
