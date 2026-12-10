@@ -3382,8 +3382,10 @@ Moved out of `CLAUDE.md` on 2026-10-12. Read the entries for the specs you write
   launches Chromium with `--disable-back-forward-cache`; the spec drops it with a top-level
   `test.use({ launchOptions: { ignoreDefaultArgs } })` (it forces a worker of its own, so it
   can't sit in a `describe` of another spec; `executablePath` repeated), navigates the editing page to
-  `favicon.svg` and back with `goBack({ waitUntil: 'commit' })` (a page restored from the cache
-  fires no `load`), and proves the cache was used by a `pageshow` `persisted` mark in
+  `favicon.svg` and back with `goBack({ waitUntil: 'commit' })`. **Trap:** Chromium never caches a
+  page that listens on WebHID (`notRestoredReasons` says `webhid`; the 3D mouse does), so the
+  spec defines `Navigator.prototype.hid` as undefined in an init script. A page restored from the
+  cache fires no `load`; the spec proves the cache was used by a `pageshow` `persisted` mark in
   `sessionStorage`, which survives the reload the app does then.
 
 ### `e2e/user-fonts.spec.ts`

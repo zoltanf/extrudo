@@ -124,7 +124,10 @@ One tab at a time is the **editing tab** of a design; any other tab shows it **r
     (`pagehide` with `persisted`) lets every editing lock go and stops waiting
     (`EditingTabs.leave`), tails or not, since a cached page runs nothing; the rescue copy is
     already put on the `visibilitychange` before. Coming back (`pageshow` with `persisted`) it
-    reloads and opens the design afresh (rule 3).
+    reloads and opens the design afresh (rule 3). Chrome keeps the project page out of the cache
+    today, because the 3D mouse support listens on WebHID (the reason it gives is `webhid`); a
+    browser without WebHID caches it (`e2e/two-tabs-bfcache.spec.ts` takes WebHID away to test
+    this).
 11. **What a read-only tab cannot do** is listed below.
 12. **Where it doesn't apply.** No Web Locks (`webLock` falls back to `localLock`), the desktop
     and the in-memory platform have no `Platform.editingTabs`: `ALWAYS_EDITING`, every page edits,

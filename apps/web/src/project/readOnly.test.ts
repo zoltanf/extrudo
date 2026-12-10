@@ -26,16 +26,21 @@ describe('a read-only page (ADR-0170)', () => {
       view.writeAttachment(doc.id, 'ab', new Uint8Array([1])),
       view.deleteVersions(doc.id, [1]),
       view.trash(doc.id),
+      view.restore(doc.id),
+      view.purge(doc.id),
     ];
     for (const write of refused) await expect(write).rejects.toThrow(ReadOnlyError);
     // What the app writes by itself is left out in silence.
     await view.setThumbnail(doc.id, new Blob(['png']));
     await view.writeModelCache(doc.id, { version: 1, bodies: [] });
+    await view.collectAttachments(doc.id);
 
     expect(await projects.get(doc.id)).toEqual(before);
     expect((await projects.load(doc.id)).name).toBe('Bracket');
     expect(await projects.versions(doc.id)).toEqual([]);
     expect(await projects.readModelCache(doc.id)).toBeUndefined();
+    expect(await projects.thumbnail(doc.id)).toBeNull();
+    expect(await projects.readAttachment(doc.id, 'ab')).toBeUndefined();
     expect((await view.load(doc.id)).name).toBe('Bracket');
     // Another design (a new one, an import) is written as ever.
     await view.save(other);
