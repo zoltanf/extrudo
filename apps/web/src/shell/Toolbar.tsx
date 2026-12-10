@@ -409,6 +409,8 @@ export function Toolbar({
                         {plugins.map((item) => (
                           <MenuItem
                             key={item.id}
+                            // A plugin's feature changes the design: greyed in a read-only tab.
+                            disabled={blocked(item.id) !== undefined}
                             icon={<ToolIcon name={item.icon} category="create" size={16} />}
                             onSelect={() => onRun(item.id as ToolId)}
                           >

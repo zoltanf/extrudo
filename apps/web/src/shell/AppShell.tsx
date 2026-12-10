@@ -3152,6 +3152,7 @@ function Shell({
           <div className="pointer-events-none absolute inset-y-0 left-0 z-10 flex">
             <BrowserPanel
               readOnly={readOnly}
+              onRefuse={readOnly ? () => notify('info', readOnly) : undefined}
               store={store}
               viewport={viewport}
               activeSketchId={activeSketchId}

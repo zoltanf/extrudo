@@ -179,6 +179,21 @@ describe('BrowserPanel rows (ADR-0159 §7)', () => {
     expect(v.removed).toEqual([['b3', 'b4']]);
   }, 30_000);
 
+  it('in a read-only tab, a row says why its Delete and F2 change nothing, and a body does not drag (ADR-0170)', () => {
+    const v = view();
+    const refused = vi.fn();
+    const reason = 'This tab is read-only: the design is open for editing in another tab.';
+    v.change({ readOnly: reason, onRefuse: refused });
+    const body = v.out.container.querySelector('[data-body="b3"]') as HTMLElement;
+    const row = body.querySelector('button[aria-pressed]') as HTMLElement;
+    fireEvent.keyDown(row, { key: 'Delete' });
+    fireEvent.keyDown(row, { key: 'F2' });
+    expect(v.removed).toEqual([]);
+    expect(refused).toHaveBeenCalledTimes(2);
+    expect(body.getAttribute('draggable')).toBe('false');
+    expect(v.out.container.querySelector('[aria-label="Rename Plate 4"]')).toBeNull();
+  }, 30_000);
+
   it("a body row renders when its entry's metadata changes, and only that row", () => {
     const v = view();
     const named = (doc: Doc) => ({

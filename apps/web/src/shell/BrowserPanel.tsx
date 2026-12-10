@@ -112,6 +112,8 @@ export interface BrowserPanelProps {
    * and stay.
    */
   readOnly?: string | undefined;
+  /** Read-only: says why a row's key (Delete, F2, Enter) changes nothing. */
+  onRefuse?(): void;
   store: DocumentStore;
   viewport: ViewportStore;
   width: number;
@@ -258,6 +260,7 @@ export function BrowserPanel({
   sheetsFolder,
   sheetTree,
   readOnly,
+  onRefuse,
 }: BrowserPanelProps) {
   const doc = useStore(store, (s) => s.doc);
   const origin = useStore(viewport, (s) => s.origin);
@@ -289,311 +292,333 @@ export function BrowserPanel({
   const motion = 'duration-(--x-normal) ease-ui';
   return (
     <BrowserReadOnly.Provider value={readOnly}>
-      <aside
-        id={BROWSER_ID}
-        aria-label="Browser"
-        inert={collapsed}
-        style={{ width, background: 'color-mix(in srgb, var(--x-panel) 85%, transparent)' }}
-        className={`pointer-events-auto flex shrink-0 overflow-hidden backdrop-blur-[6px] ${collapsed ? 'invisible -translate-x-full' : ''} ${animate ? `transition-[translate,visibility] ${motion}` : ''}`}
-      >
-        <div style={{ width }} className="flex shrink-0 flex-col">
-          <div className="flex h-9 items-center justify-between pr-1 pl-3">
-            <h2 className="text-xs font-semibold tracking-[0.08em] text-muted uppercase">
-              Browser
-            </h2>
-            <IconButton label="Hide browser" onClick={onToggle}>
-              <PanelLeftClose size={16} strokeWidth={1.75} />
-            </IconButton>
-          </div>
-          <ul className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2 text-base">
-            {sheetTree}
-            {/* In the drawing the Sheets tree stands in for the model's folders, which stay
+      <BrowserRefuse.Provider value={onRefuse ?? noop}>
+        <aside
+          id={BROWSER_ID}
+          aria-label="Browser"
+          inert={collapsed}
+          style={{ width, background: 'color-mix(in srgb, var(--x-panel) 85%, transparent)' }}
+          className={`pointer-events-auto flex shrink-0 overflow-hidden backdrop-blur-[6px] ${collapsed ? 'invisible -translate-x-full' : ''} ${animate ? `transition-[translate,visibility] ${motion}` : ''}`}
+        >
+          <div style={{ width }} className="flex shrink-0 flex-col">
+            <div className="flex h-9 items-center justify-between pr-1 pl-3">
+              <h2 className="text-xs font-semibold tracking-[0.08em] text-muted uppercase">
+                Browser
+              </h2>
+              <IconButton label="Hide browser" onClick={onToggle}>
+                <PanelLeftClose size={16} strokeWidth={1.75} />
+              </IconButton>
+            </div>
+            <ul className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2 text-base">
+              {sheetTree}
+              {/* In the drawing the Sheets tree stands in for the model's folders, which stay
                 mounted but hidden, so the folders open before come back open (P6-24). */}
-            <Activity mode={sheetTree ? 'hidden' : 'visible'}>
-              <Folder label="Document settings" icon={<Settings2 size={14} />} defaultOpen={false}>
-                <DocumentSettings store={store} />
-              </Folder>
-              <Folder label="Named views" icon={<Video size={14} />} defaultOpen={false}>
-                {doc.views.length === 0 ? (
-                  <Leaf muted>No named views yet</Leaf>
-                ) : (
-                  doc.views.map((view) => (
-                    <ViewLeaf key={view.id} view={view} actions={viewActions} />
-                  ))
-                )}
-              </Folder>
-              <Folder
-                label="Origin"
-                icon={<ToolIcon name="axis" category="construct" size={16} />}
-                eye={{
-                  visible: originShown,
-                  onToggle: () => {
-                    for (const { value } of ORIGIN_ITEMS)
-                      viewport.getState().setOrigin(value, !originShown);
-                  },
-                }}
-              >
-                {ORIGIN_ITEMS.map(({ value, label }) => (
-                  <ContextMenu
-                    key={value}
-                    label={`${label} menu`}
-                    trigger={
-                      <Leaf>
-                        {PLANE_SWATCH[value] && (
-                          <span
-                            aria-hidden
-                            data-plane-swatch={value}
-                            className="size-2.5 shrink-0 rounded-sm"
-                            style={{ background: `var(${PLANE_SWATCH[value]})` }}
-                          />
-                        )}
-                        <span className={origin[value] ? '' : 'text-muted'}>{label}</span>
-                        <EyeToggle
-                          view
-                          name={label}
-                          visible={origin[value]}
-                          onToggle={() => viewport.getState().setOrigin(value, !origin[value])}
-                        />
-                      </Leaf>
-                    }
-                  >
-                    <MenuItem
-                      icon={origin[value] ? <EyeOff size={14} /> : <Eye size={14} />}
-                      onSelect={() => viewport.getState().setOrigin(value, !origin[value])}
-                    >
-                      {origin[value] ? 'Hide' : 'Show'}
-                    </MenuItem>
-                  </ContextMenu>
-                ))}
-              </Folder>
-              <Folder
-                label="Sketches"
-                icon={<ToolIcon name="create-sketch" category="sketch" size={16} />}
-                eye={
-                  sketches.length > 0
-                    ? {
-                        visible: sketchesShown,
-                        onToggle: () =>
-                          actions.setVisible(
-                            sketches.map(({ feature }) => feature.id),
-                            !sketchesShown,
-                          ),
-                      }
-                    : undefined
-                }
-              >
-                {sketches.length === 0 ? (
-                  <Leaf muted>No sketches yet</Leaf>
-                ) : (
-                  sketches.map(({ feature, index }) => (
-                    <SketchLeaf
-                      key={feature.id}
-                      feature={feature}
-                      editable={actions.canEdit(feature, index, doc.timelineMarker)}
-                      rolledBack={index >= doc.timelineMarker}
-                      problem={featureProblem(feature, index, doc.timelineMarker, statuses)}
-                      index={index}
-                      marker={doc.timelineMarker}
-                      count={doc.features.length}
-                      active={feature.id === activeSketchId}
-                      actions={actions}
-                      onPickFeature={onPickFeature}
-                    />
-                  ))
-                )}
-              </Folder>
-              <Folder
-                label="Construction"
-                icon={<ToolIcon name="offset-plane" category="construct" size={16} />}
-                eye={
-                  constructions.length > 0
-                    ? {
-                        visible: constructionShown,
-                        onToggle: () =>
-                          actions.setVisible(
-                            constructions.map(({ feature }) => feature.id),
-                            !constructionShown,
-                          ),
-                      }
-                    : undefined
-                }
-              >
-                {constructions.length === 0 ? (
-                  <Leaf muted>No construction geometry yet</Leaf>
-                ) : (
-                  constructions.map(({ feature, index }) => (
-                    <SketchLeaf
-                      key={feature.id}
-                      feature={feature}
-                      editable={actions.canEdit(feature, index, doc.timelineMarker)}
-                      rolledBack={index >= doc.timelineMarker}
-                      problem={featureProblem(feature, index, doc.timelineMarker, statuses)}
-                      index={index}
-                      marker={doc.timelineMarker}
-                      count={doc.features.length}
-                      active={false}
-                      actions={actions}
-                      rowAttribute="data-construction"
-                      iconCategory="construct"
-                    />
-                  ))
-                )}
-              </Folder>
-              {/* The Canvases folder while there is one (P4-06, ADR-0066 §5), as
-                the Analysis folder below: a design with no picture has nothing to
-                show there. */}
-              {canvasFeatures.length > 0 && (
+              <Activity mode={sheetTree ? 'hidden' : 'visible'}>
                 <Folder
-                  label="Canvases"
-                  icon={<ToolIcon name="canvas" category="insert" size={16} />}
-                  eye={{
-                    visible: canvasShown,
-                    onToggle: () =>
-                      actions.setVisible(
-                        canvasFeatures.map(({ feature }) => feature.id),
-                        !canvasShown,
-                      ),
-                  }}
+                  label="Document settings"
+                  icon={<Settings2 size={14} />}
+                  defaultOpen={false}
                 >
-                  {canvasFeatures.map(({ feature, index }) => (
-                    <SketchLeaf
-                      key={feature.id}
-                      feature={feature}
-                      editable={actions.canEdit(feature, index, doc.timelineMarker)}
-                      rolledBack={index >= doc.timelineMarker}
-                      problem={featureProblem(feature, index, doc.timelineMarker, statuses)}
-                      index={index}
-                      marker={doc.timelineMarker}
-                      count={doc.features.length}
-                      active={false}
-                      actions={actions}
-                      rowAttribute="data-canvas"
-                      iconCategory="insert"
-                    />
-                  ))}
+                  <DocumentSettings store={store} />
                 </Folder>
-              )}
-              {(section || overhang || thickness || jointCheck) && (
+                <Folder label="Named views" icon={<Video size={14} />} defaultOpen={false}>
+                  {doc.views.length === 0 ? (
+                    <Leaf muted>No named views yet</Leaf>
+                  ) : (
+                    doc.views.map((view) => (
+                      <ViewLeaf key={view.id} view={view} actions={viewActions} />
+                    ))
+                  )}
+                </Folder>
                 <Folder
-                  label="Analysis"
-                  icon={<ToolIcon name="section" category="inspect" size={16} />}
+                  label="Origin"
+                  icon={<ToolIcon name="axis" category="construct" size={16} />}
                   eye={{
-                    visible: Boolean(
-                      section?.on || overhang?.on || thickness?.on || jointCheck?.on,
-                    ),
+                    visible: originShown,
                     onToggle: () => {
-                      const on = Boolean(
-                        section?.on || overhang?.on || thickness?.on || jointCheck?.on,
-                      );
-                      for (const entry of [section, overhang, thickness, jointCheck]) {
-                        if (entry && entry.on === on) entry.onToggle();
-                      }
+                      for (const { value } of ORIGIN_ITEMS)
+                        viewport.getState().setOrigin(value, !originShown);
                     },
                   }}
                 >
-                  {section && (
-                    <AnalysisRow
-                      name="section"
-                      entry={section}
-                      rowAttribute={{ 'data-section-row': section.on ? 'on' : 'off' }}
-                    />
-                  )}
-                  {overhang && (
-                    <AnalysisRow
-                      name="overhang"
-                      entry={overhang}
-                      rowAttribute={{ 'data-overhang-row': overhang.on ? 'on' : 'off' }}
-                    />
-                  )}
-                  {thickness && (
-                    <AnalysisRow
-                      name="wall thickness"
-                      entry={thickness}
-                      rowAttribute={{ 'data-thickness-row': thickness.on ? 'on' : 'off' }}
-                    />
-                  )}
-                  {jointCheck && (
-                    <AnalysisRow
-                      name="clearance"
-                      entry={jointCheck}
-                      rowAttribute={{ 'data-joint-check-row': jointCheck.on ? 'on' : 'off' }}
-                    />
+                  {ORIGIN_ITEMS.map(({ value, label }) => (
+                    <ContextMenu
+                      key={value}
+                      label={`${label} menu`}
+                      trigger={
+                        <Leaf>
+                          {PLANE_SWATCH[value] && (
+                            <span
+                              aria-hidden
+                              data-plane-swatch={value}
+                              className="size-2.5 shrink-0 rounded-sm"
+                              style={{ background: `var(${PLANE_SWATCH[value]})` }}
+                            />
+                          )}
+                          <span className={origin[value] ? '' : 'text-muted'}>{label}</span>
+                          <EyeToggle
+                            view
+                            name={label}
+                            visible={origin[value]}
+                            onToggle={() => viewport.getState().setOrigin(value, !origin[value])}
+                          />
+                        </Leaf>
+                      }
+                    >
+                      <MenuItem
+                        icon={origin[value] ? <EyeOff size={14} /> : <Eye size={14} />}
+                        onSelect={() => viewport.getState().setOrigin(value, !origin[value])}
+                      >
+                        {origin[value] ? 'Hide' : 'Show'}
+                      </MenuItem>
+                    </ContextMenu>
+                  ))}
+                </Folder>
+                <Folder
+                  label="Sketches"
+                  icon={<ToolIcon name="create-sketch" category="sketch" size={16} />}
+                  eye={
+                    sketches.length > 0
+                      ? {
+                          visible: sketchesShown,
+                          onToggle: () =>
+                            actions.setVisible(
+                              sketches.map(({ feature }) => feature.id),
+                              !sketchesShown,
+                            ),
+                        }
+                      : undefined
+                  }
+                >
+                  {sketches.length === 0 ? (
+                    <Leaf muted>No sketches yet</Leaf>
+                  ) : (
+                    sketches.map(({ feature, index }) => (
+                      <SketchLeaf
+                        key={feature.id}
+                        feature={feature}
+                        editable={actions.canEdit(feature, index, doc.timelineMarker)}
+                        rolledBack={index >= doc.timelineMarker}
+                        problem={featureProblem(feature, index, doc.timelineMarker, statuses)}
+                        index={index}
+                        marker={doc.timelineMarker}
+                        count={doc.features.length}
+                        active={feature.id === activeSketchId}
+                        actions={actions}
+                        onPickFeature={onPickFeature}
+                      />
+                    ))
                   )}
                 </Folder>
-              )}
-              {annotations && (doc.annotations ?? []).length > 0 && (
-                <AnnotationsFolder
-                  notes={doc.annotations ?? []}
-                  viewport={viewport}
-                  actions={annotations}
-                  selected={selectedAnnotations}
-                />
-              )}
-              {sheetsFolder}
-            </Activity>
-            <Folder
-              label="Bodies"
-              icon={<Box size={14} />}
-              count={bodies.length}
-              dropTarget={{
-                name: 'bodies',
-                onDrop: (ids) => bodyActions.moveToComponent(ids, null),
-              }}
-              menu={
-                bodies.length > 0 && bodyActions.exportBodies ? (
-                  <MenuItem
-                    icon={<FileDown size={14} />}
-                    onSelect={() => bodyActions.exportBodies?.(bodies.map((b) => b.id))}
-                  >
-                    Export all bodies…
-                  </MenuItem>
-                ) : undefined
-              }
-              eye={
-                bodies.length > 0
-                  ? {
-                      visible: bodiesShown,
+                <Folder
+                  label="Construction"
+                  icon={<ToolIcon name="offset-plane" category="construct" size={16} />}
+                  eye={
+                    constructions.length > 0
+                      ? {
+                          visible: constructionShown,
+                          onToggle: () =>
+                            actions.setVisible(
+                              constructions.map(({ feature }) => feature.id),
+                              !constructionShown,
+                            ),
+                        }
+                      : undefined
+                  }
+                >
+                  {constructions.length === 0 ? (
+                    <Leaf muted>No construction geometry yet</Leaf>
+                  ) : (
+                    constructions.map(({ feature, index }) => (
+                      <SketchLeaf
+                        key={feature.id}
+                        feature={feature}
+                        editable={actions.canEdit(feature, index, doc.timelineMarker)}
+                        rolledBack={index >= doc.timelineMarker}
+                        problem={featureProblem(feature, index, doc.timelineMarker, statuses)}
+                        index={index}
+                        marker={doc.timelineMarker}
+                        count={doc.features.length}
+                        active={false}
+                        actions={actions}
+                        rowAttribute="data-construction"
+                        iconCategory="construct"
+                      />
+                    ))
+                  )}
+                </Folder>
+                {/* The Canvases folder while there is one (P4-06, ADR-0066 §5), as
+                the Analysis folder below: a design with no picture has nothing to
+                show there. */}
+                {canvasFeatures.length > 0 && (
+                  <Folder
+                    label="Canvases"
+                    icon={<ToolIcon name="canvas" category="insert" size={16} />}
+                    eye={{
+                      visible: canvasShown,
                       onToggle: () =>
-                        bodyActions.setVisible(
-                          bodies.map((b) => b.id),
-                          !bodiesShown,
+                        actions.setVisible(
+                          canvasFeatures.map(({ feature }) => feature.id),
+                          !canvasShown,
                         ),
-                    }
-                  : undefined
-              }
-            >
-              {bodies.length === 0 && components.length === 0 ? (
-                bodiesEmptyState({
-                  listed: bodies.length,
-                  finished: recomputeFinished,
-                  activeFeatures: activeFeatureCount(doc),
-                }) === 'computing' ? (
-                  <Leaf muted>
-                    <span
-                      data-bodies-computing
-                      aria-busy="true"
-                      className="inline-flex items-center gap-1.5"
+                    }}
+                  >
+                    {canvasFeatures.map(({ feature, index }) => (
+                      <SketchLeaf
+                        key={feature.id}
+                        feature={feature}
+                        editable={actions.canEdit(feature, index, doc.timelineMarker)}
+                        rolledBack={index >= doc.timelineMarker}
+                        problem={featureProblem(feature, index, doc.timelineMarker, statuses)}
+                        index={index}
+                        marker={doc.timelineMarker}
+                        count={doc.features.length}
+                        active={false}
+                        actions={actions}
+                        rowAttribute="data-canvas"
+                        iconCategory="insert"
+                      />
+                    ))}
+                  </Folder>
+                )}
+                {(section || overhang || thickness || jointCheck) && (
+                  <Folder
+                    label="Analysis"
+                    icon={<ToolIcon name="section" category="inspect" size={16} />}
+                    eye={{
+                      visible: Boolean(
+                        section?.on || overhang?.on || thickness?.on || jointCheck?.on,
+                      ),
+                      onToggle: () => {
+                        const on = Boolean(
+                          section?.on || overhang?.on || thickness?.on || jointCheck?.on,
+                        );
+                        for (const entry of [section, overhang, thickness, jointCheck]) {
+                          if (entry && entry.on === on) entry.onToggle();
+                        }
+                      },
+                    }}
+                  >
+                    {section && (
+                      <AnalysisRow
+                        name="section"
+                        entry={section}
+                        rowAttribute={{ 'data-section-row': section.on ? 'on' : 'off' }}
+                      />
+                    )}
+                    {overhang && (
+                      <AnalysisRow
+                        name="overhang"
+                        entry={overhang}
+                        rowAttribute={{ 'data-overhang-row': overhang.on ? 'on' : 'off' }}
+                      />
+                    )}
+                    {thickness && (
+                      <AnalysisRow
+                        name="wall thickness"
+                        entry={thickness}
+                        rowAttribute={{ 'data-thickness-row': thickness.on ? 'on' : 'off' }}
+                      />
+                    )}
+                    {jointCheck && (
+                      <AnalysisRow
+                        name="clearance"
+                        entry={jointCheck}
+                        rowAttribute={{ 'data-joint-check-row': jointCheck.on ? 'on' : 'off' }}
+                      />
+                    )}
+                  </Folder>
+                )}
+                {annotations && (doc.annotations ?? []).length > 0 && (
+                  <AnnotationsFolder
+                    notes={doc.annotations ?? []}
+                    viewport={viewport}
+                    actions={annotations}
+                    selected={selectedAnnotations}
+                  />
+                )}
+                {sheetsFolder}
+              </Activity>
+              <Folder
+                label="Bodies"
+                icon={<Box size={14} />}
+                count={bodies.length}
+                dropTarget={{
+                  name: 'bodies',
+                  onDrop: (ids) => bodyActions.moveToComponent(ids, null),
+                }}
+                menu={
+                  bodies.length > 0 && bodyActions.exportBodies ? (
+                    <MenuItem
+                      icon={<FileDown size={14} />}
+                      onSelect={() => bodyActions.exportBodies?.(bodies.map((b) => b.id))}
                     >
-                      <ProgressCube size={12} />
-                      Computing bodies…
-                    </span>
-                  </Leaf>
+                      Export all bodies…
+                    </MenuItem>
+                  ) : undefined
+                }
+                eye={
+                  bodies.length > 0
+                    ? {
+                        visible: bodiesShown,
+                        onToggle: () =>
+                          bodyActions.setVisible(
+                            bodies.map((b) => b.id),
+                            !bodiesShown,
+                          ),
+                      }
+                    : undefined
+                }
+              >
+                {bodies.length === 0 && components.length === 0 ? (
+                  bodiesEmptyState({
+                    listed: bodies.length,
+                    finished: recomputeFinished,
+                    activeFeatures: activeFeatureCount(doc),
+                  }) === 'computing' ? (
+                    <Leaf muted>
+                      <span
+                        data-bodies-computing
+                        aria-busy="true"
+                        className="inline-flex items-center gap-1.5"
+                      >
+                        <ProgressCube size={12} />
+                        Computing bodies…
+                      </span>
+                    </Leaf>
+                  ) : (
+                    <Leaf muted>No bodies yet</Leaf>
+                  )
                 ) : (
-                  <Leaf muted>No bodies yet</Leaf>
-                )
-              ) : (
-                <>
-                  {grouped.rows.map((row) => (
-                    <ComponentFolder
-                      key={row.component.id}
-                      row={row}
-                      actions={componentActions}
-                      active={row.component.id === activeComponent}
-                      isolated={isolatedComponent}
-                      placement={placementActions}
-                      bodyActions={bodyActions}
-                      {...(joints && { joints })}
-                      renderBody={(body) => (
+                  <>
+                    {grouped.rows.map((row) => (
+                      <ComponentFolder
+                        key={row.component.id}
+                        row={row}
+                        actions={componentActions}
+                        active={row.component.id === activeComponent}
+                        isolated={isolatedComponent}
+                        placement={placementActions}
+                        bodyActions={bodyActions}
+                        {...(joints && { joints })}
+                        renderBody={(body) => (
+                          <BodyLeaf
+                            key={body.id}
+                            body={body}
+                            selected={selectedBodies.has(body.id)}
+                            selection={selectionNow}
+                            actions={bodyActions}
+                            components={components}
+                            onPick={onPickBody}
+                            onHover={onHoverBody}
+                          />
+                        )}
+                      />
+                    ))}
+                    {grouped.loose.map((body) =>
+                      body.pending ? (
+                        <PendingBodyLeaf key={body.id} body={body} actions={bodyActions} />
+                      ) : (
                         <BodyLeaf
                           key={body.id}
                           body={body}
@@ -604,48 +629,32 @@ export function BrowserPanel({
                           onPick={onPickBody}
                           onHover={onHoverBody}
                         />
-                      )}
-                    />
-                  ))}
-                  {grouped.loose.map((body) =>
-                    body.pending ? (
-                      <PendingBodyLeaf key={body.id} body={body} actions={bodyActions} />
-                    ) : (
-                      <BodyLeaf
-                        key={body.id}
-                        body={body}
-                        selected={selectedBodies.has(body.id)}
-                        selection={selectionNow}
-                        actions={bodyActions}
-                        components={components}
-                        onPick={onPickBody}
-                        onHover={onHoverBody}
-                      />
-                    ),
-                  )}
-                  {assemblyHint && offersAssembly(doc, bodies) && (
-                    <AssemblyHint actions={assemblyHint} />
-                  )}
-                </>
-              )}
-            </Folder>
-          </ul>
-        </div>
-      </aside>
-      <div
-        inert={!collapsed}
-        className={`pointer-events-auto absolute top-2 left-0 z-20 transition-[opacity,translate,visibility] ${motion} ${collapsed ? '' : 'invisible -translate-x-full opacity-0'}`}
-      >
-        <IconButton
-          label="Show browser"
-          aria-controls={BROWSER_ID}
-          aria-expanded={false}
-          onClick={onToggle}
-          className="rounded-l-none border border-l-0 border-line bg-panel shadow-raised"
+                      ),
+                    )}
+                    {assemblyHint && offersAssembly(doc, bodies) && (
+                      <AssemblyHint actions={assemblyHint} />
+                    )}
+                  </>
+                )}
+              </Folder>
+            </ul>
+          </div>
+        </aside>
+        <div
+          inert={!collapsed}
+          className={`pointer-events-auto absolute top-2 left-0 z-20 transition-[opacity,translate,visibility] ${motion} ${collapsed ? '' : 'invisible -translate-x-full opacity-0'}`}
         >
-          <PanelLeftOpen size={16} strokeWidth={1.75} />
-        </IconButton>
-      </div>
+          <IconButton
+            label="Show browser"
+            aria-controls={BROWSER_ID}
+            aria-expanded={false}
+            onClick={onToggle}
+            className="rounded-l-none border border-l-0 border-line bg-panel shadow-raised"
+          >
+            <PanelLeftOpen size={16} strokeWidth={1.75} />
+          </IconButton>
+        </div>
+      </BrowserRefuse.Provider>
     </BrowserReadOnly.Provider>
   );
 }
@@ -701,7 +710,9 @@ const SketchLeaf = memo(function SketchLeaf({
     feature.suppressed && 'suppressed',
     problem && (problem.message ? `${problem.status}: ${problem.message}` : problem.status),
   ].filter(Boolean);
+  const refused = useChangeKeys('Enter');
   const onKeyDown = (event: KeyboardEvent) => {
+    if (refused(event)) return;
     if (event.key === 'F2') setRenaming(true);
     else if (event.key === 'Delete' || event.key === 'Backspace') actions.remove(feature.id);
     else if (event.key === 'Enter' && editable) actions.edit(feature.id);
@@ -846,7 +857,9 @@ function sectionLabel(section: NonNullable<NamedView['section']>) {
  */
 function ViewLeaf({ view, actions }: { view: NamedView; actions: ViewActions }) {
   const [renaming, setRenaming] = useRenaming();
+  const refused = useChangeKeys();
   const onKeyDown = (event: KeyboardEvent) => {
+    if (refused(event)) return;
     if (event.key === 'F2') setRenaming(true);
     else if (event.key === 'Delete' || event.key === 'Backspace') actions.remove(view.id);
     else if (event.key === 'Enter') actions.restore(view.id);
@@ -952,7 +965,10 @@ function BodyRow({
     return selected && now.size > 1 ? ([...now] as BodyId[]) : [id];
   };
   const remove = () => actions.remove(dragIds());
+  const readOnly = useContext(BrowserReadOnly);
+  const refused = useChangeKeys();
   const onKeyDown = (event: KeyboardEvent) => {
+    if (refused(event)) return;
     if (event.key === 'F2') setRenaming(true);
     else if (event.key === 'Delete' || event.key === 'Backspace') remove();
     else return;
@@ -967,7 +983,8 @@ function BodyRow({
       data-body={id}
       data-body-display={display}
       data-body-component={body.component}
-      draggable
+      // Read-only: a body can't move to a component, so it doesn't drag (ADR-0170).
+      draggable={readOnly === undefined}
       onDragStart={(event: DragEvent) => {
         event.dataTransfer?.setData(BODIES_MIME, JSON.stringify(dragIds()));
         if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
@@ -1313,7 +1330,9 @@ function AnnotationLeaf({
   const id = note.id as AnnotationId;
   const line = note.text.split('\n')[0] ?? '';
   const name = `#${note.number}`;
+  const refused = useChangeKeys('Enter');
   const onKeyDown = (event: KeyboardEvent) => {
+    if (refused(event)) return;
     if (event.key === 'F2' || event.key === 'Enter') actions.edit(id);
     else if (event.key === 'Delete' || event.key === 'Backspace') actions.remove([id]);
     else return;
@@ -1384,6 +1403,33 @@ function AnnotationLeaf({
 
 /** Read-only (ADR-0170): why nothing of the design changes in this browser, or undefined. */
 const BrowserReadOnly = createContext<string | undefined>(undefined);
+
+/** The keys by which a row changes the design. */
+const CHANGE_KEYS = new Set(['Delete', 'Backspace', 'F2']);
+
+/**
+ * In a read-only tab, the keys by which a row changes the design (Delete,
+ * Backspace, F2, and `more`) say why nothing changes (ADR-0170), instead of
+ * doing nothing.
+ */
+function useChangeKeys(more?: string) {
+  const readOnly = useContext(BrowserReadOnly);
+  const refuse = useContext(BrowserRefuse);
+  /** True when `event` was one of them: said why, and handled. */
+  return (event: KeyboardEvent) => {
+    if (readOnly === undefined || !(CHANGE_KEYS.has(event.key) || event.key === more)) {
+      return false;
+    }
+    refuse();
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  };
+}
+
+const noop = () => {};
+/** Says why a read-only tab's row changes nothing (a toast). */
+const BrowserRefuse = createContext<() => void>(noop);
 
 /** A row's menu, shut in a read-only tab: its items change the design. */
 function BrowserMenu(props: ComponentProps<typeof ContextMenu>) {
@@ -1655,7 +1701,9 @@ function JointLeaf({
   const problem = status === 'error' || status === 'warning' ? status : undefined;
   const fixable = (refs?.length ?? 0) > 0;
   const guessed = refs?.some((r) => r.state === 'guessed' && r.now) ?? false;
+  const refused = useChangeKeys('Enter');
   const onKeyDown = (event: KeyboardEvent) => {
+    if (refused(event)) return;
     if (event.key === 'F2') setRenaming(true);
     else if (event.key === 'Delete' || event.key === 'Backspace') actions.remove([joint.id]);
     else if (event.key === 'Enter') actions.edit(joint.id);
@@ -1813,8 +1861,11 @@ export function Folder({
   const [open, setOpen] = useState(defaultOpen);
   const [renaming, setRenaming] = useRenaming();
   const [over, setOver] = useState(false);
+  const readOnly = useContext(BrowserReadOnly);
   const accepts = (event: DragEvent) =>
-    dropTarget !== undefined && event.dataTransfer?.types.includes(BODIES_MIME) === true;
+    dropTarget !== undefined &&
+    readOnly === undefined &&
+    event.dataTransfer?.types.includes(BODIES_MIME) === true;
   const labelNode =
     renaming && rename ? (
       <RenameField
