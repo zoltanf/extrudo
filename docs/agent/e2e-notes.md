@@ -3386,7 +3386,10 @@ Moved out of `CLAUDE.md` on 2026-10-12. Read the entries for the specs you write
   page that listens on WebHID (`notRestoredReasons` says `webhid`; the 3D mouse does), so the
   spec defines `Navigator.prototype.hid` as undefined in an init script. A page restored from the
   cache fires no `load`; the spec proves the cache was used by a `pageshow` `persisted` mark in
-  `sessionStorage`, which survives the reload the app does then.
+  `sessionStorage`, which survives the reload the app does then. **Trap:** Playwright's default
+  headless shell (CI) never caches a page at all; the spec asks for `channel: 'chromium'` (the
+  full build, which `playwright install chromium` also installs) unless `PLAYWRIGHT_CHROMIUM_PATH`
+  is set.
 
 ### `e2e/user-fonts.spec.ts`
 

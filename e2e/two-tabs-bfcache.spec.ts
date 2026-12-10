@@ -9,6 +9,8 @@ import { openProject, saveStatus } from './helpers';
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_PATH;
 test.use({
   viewport: { width: 1440, height: 900 },
+  // Playwright's default headless shell never puts a page in the cache: the full build does.
+  ...(executablePath ? {} : { channel: 'chromium' }),
   launchOptions: {
     ...(executablePath ? { executablePath } : {}),
     ignoreDefaultArgs: ['--disable-back-forward-cache'],
