@@ -152,7 +152,8 @@ test('an edit not yet saved when the page goes into the cache is in its rescue c
   await rename(page, 'Unsaved');
   await away(page, url);
   await expect(notice(two)).toHaveAttribute('data-editing-notice', 'closed');
-  // The page that let go stored nothing more (its save on leaving did not start), and its copy is there.
+  // Nothing more of the page landed, and its copy is there. (This holds with or without the
+  // skipped save on leaving: a save started then freezes before it lands.)
   expect(await storedName(two, id)).toBe('Bracket');
   expect(await rescueCopies(two)).toEqual([`extrudo.rescue.${id}`]);
 
@@ -160,7 +161,9 @@ test('an edit not yet saved when the page goes into the cache is in its rescue c
   await expect(two.getByRole('button', { name: 'Project name: Unsaved. Rename' })).toBeVisible();
   expect(await storedName(two, id)).toBe('Unsaved');
 
-  // Back from the cache: it reloads, read-only beside the tab that edits now.
+  // Back from the cache: it reloads, read-only beside the tab that edits now. Restored from the
+  // cache is what shows the save on leaving did not start: one that had started would hold the
+  // store's entry lock, frozen, and Chrome evicts the page when the other tab's save asks for it.
   await page.goBack({ waitUntil: 'commit' });
   await viewReady(page);
   expect(await restored(page)).toBe('yes');

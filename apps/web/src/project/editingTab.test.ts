@@ -616,7 +616,8 @@ describe('editing tab (ADR-0170)', () => {
     await run(20);
     expect(result).toBe('still-saving');
     expect(two.getState()).toEqual({ role: 'elsewhere', asking: false });
-    // A late answer after a "no answer" also waits only what is left of the bound.
+    // The other tab's stores end after the asker stopped waiting: the lock comes to the asker
+    // as to any waiting tab, which keeps it read-only ("The other tab was closed.").
     tail.end();
     await run(5);
     expect(manager.holder(LOCK)).toBe(second.locks.client);
