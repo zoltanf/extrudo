@@ -3359,8 +3359,10 @@ Moved out of `CLAUDE.md` on 2026-10-12. Read the entries for the specs you write
   `inert`. Ribbon tiles carry `aria-disabled="true"` inside the `group` named after the ribbon
   group. Stored state is read from IndexedDB `extrudo` › `projects` with a string `evaluate`
   (the e2e tsconfig has no DOM lib: in-page code goes in strings). Failing or hanging writes:
-  patch `FileSystemFileHandle.prototype.createWritable` in the page (`writes(page, …)`);
-  "Couldn't save" retries on a click. **Trap:** `Page.setWebLifecycleState` "frozen" on one
+  patch `FileSystemFileHandle.prototype.createWritable` in the page (`writes(page, …)` in
+  `helpers.ts`, shared with the cache spec); "Couldn't save" retries on a click. A take-over's
+  answer wait is shortened to 1.5 s with the init script `window.__extrudoTakeOverMs = 1500` on
+  the asking tab (it may only shorten `TAKE_OVER_ANSWER_MS`). **Trap:** `Page.setWebLifecycleState` "frozen" on one
   page froze its sibling page too (same renderer process), so "does not answer" is tested with a
   write that hangs past `TAKE_OVER_ANSWER_MS` instead. The same-tab test records any read-only
   flash with a `MutationObserver` and navigates by `location.hash` (the logo is
@@ -3373,8 +3375,11 @@ Moved out of `CLAUDE.md` on 2026-10-12. Read the entries for the specs you write
   asking (not `disabled`, so focus stays). The pill's hint is `#read-only-hint`
   (`toHaveAccessibleDescription`). "Writes nothing" is checked with an init script that records
   every `createWritable`, `removeEntry`, IndexedDB write to `projects`/`files` and rescue-copy
-  write from the page's first script (`writeRecorder`), then a simulated `visibilitychange` to
-  hidden and a `pagehide`: no fixed wait. `writes(page, how, only)` limits a fail/hang to one
+  write from the page's first script (`writeRecorder`, on both tabs), then a simulated
+  `visibilitychange` to hidden and a `pagehide` in the read-only tab, then the same in the
+  editing tab with an edit not saved yet: once the editing tab's `write document.json` is
+  recorded, the read-only tab's list is read (no fixed wait). A synthetic `pagehide` has
+  `persisted` false, so it never lets the locks go. `writes(page, how, only)` limits a fail/hang to one
   file name (the linked file `Clip.extrudo`); `reads(page, 'fail')` makes `getFile` reject.
   `page.close({ runBeforeUnload: true })` runs `pagehide` (the rescue copy); plain `close()`
   does not. The linked-folder test uses `folderStub` from `helpers.ts` (shared with
@@ -3389,7 +3394,16 @@ Moved out of `CLAUDE.md` on 2026-10-12. Read the entries for the specs you write
   `sessionStorage`, which survives the reload the app does then. **Trap:** Playwright's default
   headless shell (CI) never caches a page at all; the spec asks for `channel: 'chromium'` (the
   full build, which `playwright install chromium` also installs) unless `PLAYWRIGHT_CHROMIUM_PATH`
-  is set.
+  is set. The `cacheable` init script also notes the page events in `sessionStorage` (the first
+  test pins Chrome's order: `pagehide` with `persisted`, then `visibilitychange` hidden). The
+  stale-write test hangs the linked file's write (`writes(page, 'hang', 'Clip.extrudo')`; the
+  linked write is throttled by `LINK_THROTTLE_MS`, so poll `__hung` up to 15 s), releases it from
+  a `pageshow` listener added with `evaluate`, and delays the reload's navigation request 1.5 s
+  with `page.route` so the restored document lives long enough for a stale write to land.
+  **Trap:** a save frozen in the cache holds the store's entry lock, and the other tab's next save
+  then evicts the cached page (no `restored` mark): test a write in flight with the linked file,
+  which holds no lock. **Trap:** reload once: a second `location.reload()` (from both `pageshow`
+  and `visibilitychange`) aborts `goBack` with `net::ERR_ABORTED`.
 
 ### `e2e/user-fonts.spec.ts`
 
