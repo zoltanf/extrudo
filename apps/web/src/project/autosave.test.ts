@@ -1,7 +1,15 @@
 import { createDocument, createDocumentStore, renameDocument } from '@extrudo/core';
 import { memoryProjectStore, type ProjectStore } from '@extrudo/storage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { type Autosaver, automaticThumbnail, createAutosaver, saveEverything } from './autosave';
+import {
+  type Autosaver,
+  allSaved,
+  allStored,
+  automaticThumbnail,
+  closeAutosaver,
+  createAutosaver,
+  saveEverything,
+} from './autosave';
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -49,6 +57,30 @@ describe('autosave', () => {
     expect(thumbnail).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(200);
     expect(thumbnail).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts as stored once a version it was storing has landed; the home screen does not wait for it (ADR-0170)', async () => {
+    const { autosaver } = await setup();
+    let land = () => {};
+    const landed = new Promise<void>((r) => {
+      land = r;
+    });
+    void autosaver.storeWith(() => landed);
+    closeAutosaver(autosaver);
+    let saved = false;
+    let stored = false;
+    void allSaved().then(() => {
+      saved = true;
+    });
+    void allStored().then(() => {
+      stored = true;
+    });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(saved).toBe(true);
+    expect(stored).toBe(false);
+    land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stored).toBe(true);
   });
 
   it('saves undo and redo too', async () => {

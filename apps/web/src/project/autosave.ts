@@ -309,9 +309,13 @@ function messageOf(error: unknown): string {
 
 const pending = new Set<Promise<void>>();
 
+/** Versions closed pages were still storing (`storeWith`): what `allStored` waits for too. */
+const storing = new Set<Promise<void>>();
+
 /**
  * Flushes and disposes of an autosaver without waiting, for when its page
- * closes. `allSaved()` waits for these, so the home screen lists fresh data.
+ * closes. `allSaved()` waits for these, so the home screen lists fresh data;
+ * `allStored()` also for a version the page was still storing.
  */
 export function closeAutosaver(autosaver: Autosaver): void {
   const done = autosaver
@@ -322,6 +326,11 @@ export function closeAutosaver(autosaver: Autosaver): void {
       pending.delete(done);
     });
   pending.add(done);
+  const versions = autosaver
+    .storesSettled()
+    .catch(() => {})
+    .finally(() => storing.delete(versions));
+  storing.add(versions);
 }
 
 /**
@@ -337,4 +346,14 @@ export async function saveEverything(): Promise<boolean> {
 /** Resolves once every closing autosaver has finished its last save. */
 export async function allSaved(): Promise<void> {
   await Promise.all([...pending]);
+}
+
+/**
+ * Resolves once every closing autosaver has finished its last save and every
+ * version its page was still storing has landed (a version writes the design
+ * too), with no bound: the next editing tab of a design (ADR-0170) waits for
+ * it. The home screen and an open in the same tab wait for `allSaved` only.
+ */
+export async function allStored(): Promise<void> {
+  await Promise.all([...pending, ...storing]);
 }

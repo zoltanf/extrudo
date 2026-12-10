@@ -72,6 +72,11 @@ export interface AgentSheetKernel extends SheetModelKernel, SheetViewsKernel {
 export interface AgentHost {
   /** The open design's project id. */
   readonly designId: string;
+  /**
+   * Why the design can't change in this tab (ADR-0170: another tab edits it),
+   * or undefined: the change tools and `save` are refused with it.
+   */
+  readOnly?(): string | undefined;
   readonly store: DocumentStore;
   readonly session: SessionStore;
   readonly model: ModelStore<unknown>;

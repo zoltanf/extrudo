@@ -86,7 +86,13 @@ import {
   timeline,
 } from './change';
 import { type AgentHost, settled } from './host';
-import { type SketchShape, TOOL_SCHEMAS, type ToolInput, type ToolName } from './schemas';
+import {
+  CHANGE_TOOLS,
+  type SketchShape,
+  TOOL_SCHEMAS,
+  type ToolInput,
+  type ToolName,
+} from './schemas';
 import { SHEET_HANDLERS } from './sheetTools';
 
 /** Commands `run_command` leaves to their own tools. */
@@ -1182,6 +1188,9 @@ export async function runTool(
   if (needsDesign && !host) {
     return failure(NO_DESIGN);
   }
+  // A read-only tab (ADR-0170) changes nothing, through the agent too.
+  const readOnly = host?.readOnly?.();
+  if (readOnly && (CHANGE_TOOLS.has(tool) || tool === 'save')) return failure(readOnly);
   try {
     return await (HANDLERS[tool] as Handler<ToolName>)(parsed.data as never, ctx, host);
   } catch (error) {

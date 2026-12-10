@@ -188,6 +188,27 @@ describe('the agent tools (ADR-0087 §5)', () => {
     expect(store.getState().doc.parameters[0]?.expression).toBe('5 mm');
   });
 
+  it('refuses every change tool and save in a read-only tab, saying why (ADR-0170)', async () => {
+    const { host, store } = plateHost();
+    const why = 'This tab is read-only: the design is open for editing in another tab.';
+    const readOnly: AgentHost = { ...host, readOnly: () => why };
+    const before = store.getState().doc;
+    for (const [tool, args] of [
+      ['set_parameter', { name: 'thickness', expression: '8 mm' }],
+      ['rename_design', { name: 'Other' }],
+      ['undo', {}],
+      ['save', {}],
+    ] as const) {
+      const reply = await runTool(tool, args, context(readOnly));
+      expect(reply.result.isError).toBe(true);
+      expect(reply.result.content[0]).toEqual({ type: 'text', text: why });
+    }
+    expect(store.getState().doc).toBe(before);
+    // Reading still works.
+    const read = await runTool('get_design', {}, context(readOnly));
+    expect(read.result.isError).toBeUndefined();
+  });
+
   it('creates a parameter that does not exist', async () => {
     const { host, store } = plateHost();
     await runTool('set_parameter', { name: 'width', expression: '40 mm' }, context(host));

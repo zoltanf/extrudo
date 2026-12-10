@@ -43,12 +43,15 @@ import {
 } from 'lucide-react';
 import {
   Activity,
+  type ComponentProps,
+  createContext,
   type DragEvent,
   type HTMLAttributes,
   type KeyboardEvent,
   type MouseEvent,
   memo,
   type ReactNode,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -101,6 +104,14 @@ import { toolForFeature } from './tools';
 export const BROWSER_ID = 'browser-panel';
 
 export interface BrowserPanelProps {
+  /**
+   * Read-only (ADR-0170): why nothing of the design changes here. Rows still
+   * expand and select; what would change the design (renaming, the eyes of
+   * features, bodies and notes, the rows' menus, opening a feature or joint
+   * to edit) is disabled. The origin's eyes and the analyses are view state
+   * and stay.
+   */
+  readOnly?: string | undefined;
   store: DocumentStore;
   viewport: ViewportStore;
   width: number;
@@ -246,6 +257,7 @@ export function BrowserPanel({
   selectedAnnotations = NO_BODIES,
   sheetsFolder,
   sheetTree,
+  readOnly,
 }: BrowserPanelProps) {
   const doc = useStore(store, (s) => s.doc);
   const origin = useStore(viewport, (s) => s.origin);
@@ -276,7 +288,7 @@ export function BrowserPanel({
   // view's left edge brings it back.
   const motion = 'duration-(--x-normal) ease-ui';
   return (
-    <>
+    <BrowserReadOnly.Provider value={readOnly}>
       <aside
         id={BROWSER_ID}
         aria-label="Browser"
@@ -337,6 +349,7 @@ export function BrowserPanel({
                         )}
                         <span className={origin[value] ? '' : 'text-muted'}>{label}</span>
                         <EyeToggle
+                          view
                           name={label}
                           visible={origin[value]}
                           onToggle={() => viewport.getState().setOrigin(value, !origin[value])}
@@ -633,7 +646,7 @@ export function BrowserPanel({
           <PanelLeftOpen size={16} strokeWidth={1.75} />
         </IconButton>
       </div>
-    </>
+    </BrowserReadOnly.Provider>
   );
 }
 
@@ -674,7 +687,7 @@ const SketchLeaf = memo(function SketchLeaf({
   /** A click on the row while the Project tool runs (ADR-0125): the whole sketch is picked. */
   onPickFeature?: (id: FeatureId, toggle: boolean) => void;
 }) {
-  const [renaming, setRenaming] = useState(false);
+  const [renaming, setRenaming] = useRenaming();
   const position = useMemo(() => ({ index, marker, count }), [index, marker, count]);
   const onPick =
     onPickFeature && ((toggle: boolean) => onPickFeature(feature.id as FeatureId, toggle));
@@ -697,7 +710,7 @@ const SketchLeaf = memo(function SketchLeaf({
     event.preventDefault();
   };
   return (
-    <ContextMenu
+    <BrowserMenu
       label={`${feature.name} menu`}
       disabled={renaming}
       trigger={
@@ -776,7 +789,7 @@ const SketchLeaf = memo(function SketchLeaf({
         onRename={() => setRenaming(true)}
         position={position}
       />
-    </ContextMenu>
+    </BrowserMenu>
   );
 });
 
@@ -832,7 +845,7 @@ function sectionLabel(section: NonNullable<NamedView['section']>) {
  * Update to Current View overwrites its camera and section, Delete removes it.
  */
 function ViewLeaf({ view, actions }: { view: NamedView; actions: ViewActions }) {
-  const [renaming, setRenaming] = useState(false);
+  const [renaming, setRenaming] = useRenaming();
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key === 'F2') setRenaming(true);
     else if (event.key === 'Delete' || event.key === 'Backspace') actions.remove(view.id);
@@ -842,7 +855,7 @@ function ViewLeaf({ view, actions }: { view: NamedView; actions: ViewActions }) 
     event.preventDefault();
   };
   return (
-    <ContextMenu
+    <BrowserMenu
       label={`${view.name} menu`}
       disabled={renaming}
       trigger={
@@ -887,7 +900,7 @@ function ViewLeaf({ view, actions }: { view: NamedView; actions: ViewActions }) 
       <MenuItem icon={<Trash2 size={14} />} shortcut="Del" onSelect={() => actions.remove(view.id)}>
         Delete
       </MenuItem>
-    </ContextMenu>
+    </BrowserMenu>
   );
 }
 
@@ -926,7 +939,7 @@ function BodyRow({
   onPick,
   onHover,
 }: BodyRowProps) {
-  const [renaming, setRenaming] = useState(false);
+  const [renaming, setRenaming] = useRenaming();
   const [appearance, setAppearance] = useState(false);
   const { id, meta } = body;
   // The eye acts on the body's own state; the row shows what is drawn (a component's
@@ -1027,7 +1040,7 @@ function BodyRow({
     </Leaf>
   );
   return (
-    <ContextMenu label={`${meta.name} menu`} disabled={renaming} trigger={row}>
+    <BrowserMenu label={`${meta.name} menu`} disabled={renaming} trigger={row}>
       <MenuItem
         icon={<TextCursorInput size={14} />}
         shortcut="F2"
@@ -1082,7 +1095,7 @@ function BodyRow({
       <MenuItem icon={<Trash2 size={14} />} shortcut="Del" onSelect={remove}>
         Delete
       </MenuItem>
-    </ContextMenu>
+    </BrowserMenu>
   );
 }
 
@@ -1296,6 +1309,7 @@ function AnnotationLeaf({
   actions: AnnotationActions;
   selected: boolean;
 }) {
+  const readOnly = useContext(BrowserReadOnly);
   const id = note.id as AnnotationId;
   const line = note.text.split('\n')[0] ?? '';
   const name = `#${note.number}`;
@@ -1324,7 +1338,7 @@ function AnnotationLeaf({
         onClick={(event: MouseEvent) =>
           actions.select(id, event.shiftKey || event.ctrlKey || event.metaKey)
         }
-        onDoubleClick={() => actions.edit(id)}
+        onDoubleClick={readOnly === undefined ? () => actions.edit(id) : undefined}
         onKeyDown={onKeyDown}
         className={`flex min-w-0 items-baseline gap-1.5 rounded-input text-left focus-visible:outline-2 focus-visible:outline-accent ${note.done || note.hidden ? 'text-muted' : ''}`}
       >
@@ -1335,6 +1349,7 @@ function AnnotationLeaf({
         label={note.done ? `Mark ${name} not done` : `Mark ${name} done`}
         className={`ml-auto size-6 ${note.done ? 'text-accent' : 'text-muted'}`}
         onClick={() => actions.setDone(id, !note.done)}
+        disabled={readOnly !== undefined}
       >
         <Check size={14} />
       </IconButton>
@@ -1342,13 +1357,14 @@ function AnnotationLeaf({
         label={`${note.hidden ? 'Show' : 'Hide'} ${name}`}
         className="size-6"
         onClick={() => actions.setHidden(id, !note.hidden)}
+        disabled={readOnly !== undefined}
       >
         {note.hidden ? <EyeOff size={14} /> : <Eye size={14} />}
       </IconButton>
     </Leaf>
   );
   return (
-    <ContextMenu label={`${name} menu`} trigger={row}>
+    <BrowserMenu label={`${name} menu`} trigger={row}>
       <MenuItem icon={<Pencil size={14} />} shortcut="F2" onSelect={() => actions.edit(id)}>
         Edit
       </MenuItem>
@@ -1362,24 +1378,48 @@ function AnnotationLeaf({
       <MenuItem icon={<Trash2 size={14} />} shortcut="Del" onSelect={() => actions.remove([id])}>
         Delete
       </MenuItem>
-    </ContextMenu>
+    </BrowserMenu>
   );
+}
+
+/** Read-only (ADR-0170): why nothing of the design changes in this browser, or undefined. */
+const BrowserReadOnly = createContext<string | undefined>(undefined);
+
+/** A row's menu, shut in a read-only tab: its items change the design. */
+function BrowserMenu(props: ComponentProps<typeof ContextMenu>) {
+  const readOnly = useContext(BrowserReadOnly);
+  return <ContextMenu {...props} disabled={props.disabled || readOnly !== undefined} />;
+}
+
+/** A row's renaming state; in a read-only tab it never starts. */
+function useRenaming(): [boolean, (renaming: boolean) => void] {
+  const readOnly = useContext(BrowserReadOnly);
+  const [renaming, setRenaming] = useState(false);
+  return [
+    renaming && readOnly === undefined,
+    (next) => setRenaming(next && readOnly === undefined),
+  ];
 }
 
 function EyeToggle({
   name,
   visible,
   onToggle,
+  view = false,
 }: {
   name: string;
   visible: boolean;
   onToggle(): void;
+  /** View state, not the design's (the origin, an analysis): it works in a read-only tab too. */
+  view?: boolean;
 }) {
+  const readOnly = useContext(BrowserReadOnly);
   return (
     <IconButton
       label={`${visible ? 'Hide' : 'Show'} ${name}`}
       className="ml-auto size-6"
       onClick={onToggle}
+      disabled={!view && readOnly !== undefined}
     >
       {visible ? <Eye size={14} /> : <EyeOff size={14} />}
     </IconButton>
@@ -1400,11 +1440,13 @@ function BodyEyeToggle({
   display: BodyDisplay;
   onToggle(): void;
 }) {
+  const readOnly = useContext(BrowserReadOnly);
   return (
     <IconButton
       label={`${bodyEyeLabel(display)} ${name}`}
       className="ml-auto size-6"
       onClick={onToggle}
+      disabled={readOnly !== undefined}
     >
       {display === 'shown' ? (
         <Eye size={14} />
@@ -1606,7 +1648,8 @@ function JointLeaf({
   onHover(id: JointId | undefined): void;
   onCheckClearance?(id: JointId): void;
 }) {
-  const [renaming, setRenaming] = useState(false);
+  const readOnly = useContext(BrowserReadOnly);
+  const [renaming, setRenaming] = useRenaming();
   const { joint, status, message, refs } = row;
   const suppressed = joint.suppressed === true;
   const problem = status === 'error' || status === 'warning' ? status : undefined;
@@ -1625,7 +1668,7 @@ function JointLeaf({
     problem && (message ? `${problem}: ${message}` : problem),
   ].filter(Boolean);
   return (
-    <ContextMenu
+    <BrowserMenu
       label={`${joint.name} menu`}
       disabled={renaming}
       trigger={
@@ -1634,7 +1677,9 @@ function JointLeaf({
           data-joint-type={joint.type}
           data-joint-status={suppressed ? undefined : status}
           data-joint-suppressed={suppressed || undefined}
-          onDoubleClick={renaming ? undefined : () => actions.edit(joint.id)}
+          onDoubleClick={
+            renaming || readOnly !== undefined ? undefined : () => actions.edit(joint.id)
+          }
           onPointerEnter={() => onHover(joint.id)}
           onPointerLeave={() => onHover(undefined)}
         >
@@ -1674,6 +1719,7 @@ function JointLeaf({
                 label={`Edit ${joint.name}`}
                 className="size-6"
                 onClick={() => actions.edit(joint.id)}
+                disabled={readOnly !== undefined}
               >
                 <Pencil size={13} />
               </IconButton>
@@ -1713,7 +1759,7 @@ function JointLeaf({
       <MenuItem icon={<Trash2 size={14} />} onSelect={() => actions.remove([joint.id])}>
         Delete Joint
       </MenuItem>
-    </ContextMenu>
+    </BrowserMenu>
   );
 }
 
@@ -1765,7 +1811,7 @@ export function Folder({
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
-  const [renaming, setRenaming] = useState(false);
+  const [renaming, setRenaming] = useRenaming();
   const [over, setOver] = useState(false);
   const accepts = (event: DragEvent) =>
     dropTarget !== undefined && event.dataTransfer?.types.includes(BODIES_MIME) === true;
@@ -1888,7 +1934,7 @@ export function Folder({
       {...attrs}
       className={`${nested ? 'pl-3' : ''} ${dimmed ? 'opacity-50' : ''}`.trim() || undefined}
     >
-      <ContextMenu label={`${label} menu`} trigger={header} disabled={renaming}>
+      <BrowserMenu label={`${label} menu`} trigger={header} disabled={renaming}>
         {rename && (
           <MenuItem
             icon={<TextCursorInput size={14} />}
@@ -1913,7 +1959,7 @@ export function Folder({
           </MenuItem>
         )}
         {menu}
-      </ContextMenu>
+      </BrowserMenu>
       {open && <ul className="pb-1">{children}</ul>}
     </li>
   );
@@ -2069,7 +2115,7 @@ function AnalysisRow({
           >
             {entry.label}
           </button>
-          <EyeToggle name={name} visible={entry.on} onToggle={entry.onToggle} />
+          <EyeToggle view name={name} visible={entry.on} onToggle={entry.onToggle} />
         </Leaf>
       }
     >

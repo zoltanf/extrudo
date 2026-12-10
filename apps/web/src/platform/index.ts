@@ -15,7 +15,9 @@ import {
   type ProjectStore,
 } from '@extrudo/storage';
 import { appNotifications } from '../design-system/notifications';
-import { saveEverything } from '../project/autosave';
+import { allStored, saveEverything } from '../project/autosave';
+import { type EditingTabs, webEditingTabs } from '../project/editingTab';
+import { linkedEnded } from '../project/linkedClosing';
 import { DOCS_URL, REPO_URL } from '../shell/docsLinks';
 import type { MenuModel } from '../shell/menuModel';
 import { APP_VERSION } from '../version';
@@ -160,6 +162,13 @@ export interface Platform {
    */
   folders?: LinkedFolders;
   /**
+   * One editing tab per design (ADR-0170): a design open in another tab of
+   * this browser opens read-only here. The web's, over Web Locks; absent on
+   * the desktop (one window), in the in-memory platform, and where the browser
+   * has no Web Locks: there every page edits, as before.
+   */
+  editingTabs?: EditingTabs;
+  /**
    * Opens an exported file in a slicer (ADR-0062). The web platform leaves it
    * undefined: a slicer can't fetch a `blob:` URL, and designs stay local. The
    * Electron build implements it (Phase 6); the Export dialog shows its
@@ -251,6 +260,10 @@ export async function webPlatform(): Promise<Platform> {
   // Only where the browser can: the folder's handle lives in the project's own
   // IndexedDB database, through the store that opened it.
   const folders = folderAccess() ? webFolders(opened.handles) : undefined;
+  // A tab that stopped editing a design lets the next one in only once its
+  // closing autosaver (a version it stored included) and its linked-file work
+  // have ended (ADR-0170).
+  const editingTabs = webEditingTabs((id) => Promise.all([allStored(), linkedEnded(id)]));
   return {
     preferences: webPreferences(),
     projects,
@@ -270,6 +283,7 @@ export async function webPlatform(): Promise<Platform> {
       window.open(REPO_URL, '_blank', 'noopener,noreferrer');
     },
     ...(folders && { folders }),
+    ...(editingTabs && { editingTabs }),
   };
 }
 

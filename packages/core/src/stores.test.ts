@@ -28,6 +28,53 @@ describe('document store', () => {
     expect(store.getState().doc.name).toBe('Bracket');
   });
 
+  it('changes nothing while read-only, by any method, and says each refusal (ADR-0170)', () => {
+    let readOnly = false;
+    const refused: string[] = [];
+    const store = createDocumentStore(sampleDocument(), {
+      readOnly: () => readOnly,
+      onRefused: (method) => refused.push(method),
+    });
+    const s = () => store.getState();
+    s().dispatch(renameDocument({ name: 'Before' }));
+    s().undo();
+    const before = s().doc;
+    readOnly = true;
+    const changed = vi.fn();
+    store.subscribe(changed);
+    s().dispatch(renameDocument({ name: 'A' }));
+    s().amend(renameDocument({ name: 'B' }));
+    expect(s().amendInto(1, renameDocument({ name: 'C' }))).toBe(false);
+    s().redo();
+    s().undo();
+    expect(s().revertTo(undefined)).toBe(false);
+    s().beginTransaction('Sketch');
+    s().commitTransaction();
+    s().cancelTransaction();
+    expect(s().reopenTransaction()).toBeUndefined();
+    s().replaceDocument({ ...before, name: 'D' });
+    expect(s().doc).toBe(before);
+    expect(s()).toMatchObject({ canRedo: true, transactionDepth: 0 });
+    expect(changed).not.toHaveBeenCalled();
+    expect(refused).toEqual([
+      'dispatch',
+      'amend',
+      'amendInto',
+      'redo',
+      'undo',
+      'revertTo',
+      'beginTransaction',
+      'commitTransaction',
+      'cancelTransaction',
+      'reopenTransaction',
+      'replaceDocument',
+    ]);
+    // Read-only again turned off (a hand-over that could not store): edits go on.
+    readOnly = false;
+    s().redo();
+    expect(s().doc.name).toBe('Before');
+  });
+
   it('amends a change into the latest undo step', () => {
     const store = createDocumentStore(sampleDocument());
     const s = () => store.getState();

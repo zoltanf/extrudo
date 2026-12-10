@@ -1,0 +1,1 @@
+- 2026-12-10 · **One editing tab per design**: a design already open in another tab of the browser opens read-only, with a notice in the 3D view; "Edit here instead" moves the editing over once the other tab has saved, and "Edit here" takes over a design whose editing tab was closed, so two tabs no longer overwrite each other's saves.

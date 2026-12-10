@@ -103,6 +103,8 @@ export interface FeatureDialogActions {
   isStopped?(id: FeatureId): boolean;
   /** Computes a stopped feature again (ADR-0155). */
   retryStopped?(id: FeatureId): void;
+  /** Read-only (ADR-0170): why nothing changes here; every change says it instead. */
+  readOnly?: string | undefined;
 }
 
 export function createFeatureActions(
@@ -122,8 +124,15 @@ export function createFeatureActions(
     }
   };
   const feature = (id: FeatureId) => store.getState().doc.features.find((f) => f.id === id);
+  // A read-only tab (ADR-0170) edits nothing: every action that changes the design says so.
   const locked = () =>
-    session.getState().mode === 'sketch' ? 'Finish the sketch first.' : undefined;
+    dialogs.readOnly ??
+    (session.getState().mode === 'sketch' ? 'Finish the sketch first.' : undefined);
+  /** Says why the design can't change here; true when it can't. */
+  const readOnly = () => {
+    if (dialogs.readOnly) notify('info', dialogs.readOnly);
+    return dialogs.readOnly !== undefined;
+  };
   const issues = (id: FeatureId): readonly ReferenceIssue[] =>
     stores.model?.getState().features[id]?.refs ?? [];
   const redefinePlane = (id: FeatureId) => {
@@ -141,7 +150,7 @@ export function createFeatureActions(
     retry: (id) => dialogs.retryStopped?.(id),
     edit(id) {
       const f = feature(id);
-      if (!f) return false;
+      if (!f || readOnly()) return false;
       const sketch = readSketch(f) !== undefined;
       // From the drawing (a recompute error's Edit, say), the drawing ends first: a sketch
       // or a feature dialog belongs to the model (P6-24).
@@ -154,14 +163,16 @@ export function createFeatureActions(
       return dialogs.editFeature?.(id) ?? false;
     },
     canEdit: (f, index, marker) =>
+      dialogs.readOnly === undefined &&
       canEditFeature(f, index, marker, (type) => dialogs.hasDialog?.(type) ?? false),
     rename(id, name) {
       const current = feature(id);
-      if (!current) return false;
+      if (!current || readOnly()) return false;
       if (name.trim() === current.name) return true;
       return run(renameFeature({ id, name }));
     },
     setVisible(ids, visible) {
+      if (readOnly()) return;
       const changed = ids.filter((id) => {
         const f = feature(id);
         return f && isFeatureVisible(f) !== visible;

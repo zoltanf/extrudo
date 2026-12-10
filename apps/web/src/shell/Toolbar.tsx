@@ -22,7 +22,7 @@ import {
   Tooltip,
 } from '../design-system';
 import { ToolDemo } from '../onboarding/ToolDemo';
-import { isToolReady } from './commands';
+import { isToolReady, runsReadOnly } from './commands';
 import { clearHelpTarget, helpTarget, setHelpTarget } from './helpTarget';
 import { MODES } from './modes';
 import { measureTileText, TILE_TEXT_WIDTH, tileLabel } from './tileLabel';
@@ -50,6 +50,11 @@ export interface ToolbarProps {
   onChangeShortcut?: ((tool: ToolId) => void) | undefined;
   /** Tools a registered feature dialog makes work (P2-05). */
   ready?: ReadonlySet<string>;
+  /**
+   * Read-only (ADR-0170): a tool that would change the design is unavailable,
+   * with this as its hint (`runsReadOnly` says which run).
+   */
+  readOnly?: string | undefined;
   /**
    * Tools left out (Record Macro while recording, Stop Macro otherwise, a file
    * command the page doesn't offer, such as Save to Linked Folder with no folder).
@@ -200,11 +205,15 @@ export function Toolbar({
   onRun,
   onChangeShortcut,
   ready,
+  readOnly,
   hidden,
   pluginItems,
   recentFiles,
 }: ToolbarProps) {
   const keysFor = useKeysFor();
+  /** Why a tool doesn't run in this read-only tab, or undefined. */
+  const blocked = (id: string) => (readOnly && !runsReadOnly(id) ? readOnly : undefined);
+  const runs = (tool: Tool) => isToolReady(tool, ready) && !blocked(tool.id);
   const tabs = visibleTabs(mode);
   const active = tabs.find((t) => t.id === tab) ?? tabs[0];
   useFontsReady();
@@ -316,7 +325,8 @@ export function Toolbar({
                       <ToolButton
                         key={id}
                         tool={TOOLS[id]}
-                        ready={isToolReady(TOOLS[id], ready)}
+                        ready={runs(TOOLS[id])}
+                        blocked={blocked(id)}
                         shortcut={shortcutOf(keysFor(id))}
                         pressed={activeTool === id}
                         onRun={() => onRun(id)}
@@ -332,7 +342,8 @@ export function Toolbar({
                         key={id}
                         tool={TOOLS[id]}
                         label={group.labels?.[id]}
-                        ready={isToolReady(TOOLS[id], ready)}
+                        ready={runs(TOOLS[id])}
+                        blocked={blocked(id)}
                         shortcut={shortcutOf(keysFor(id))}
                         pressed={activeTool === id}
                         onRun={() => onRun(id)}
@@ -362,7 +373,7 @@ export function Toolbar({
                       return (
                         <MenuItem
                           key={id}
-                          disabled={!isToolReady(tool, ready)}
+                          disabled={!runs(tool)}
                           shortcut={shortcutOf(keysFor(id))}
                           icon={<ToolIcon name={tool.icon} category={tool.category} size={16} />}
                           onSelect={() => onRun(id)}
@@ -465,6 +476,7 @@ function ToolButton({
   tool,
   label,
   ready,
+  blocked,
   shortcut,
   pressed,
   onRun,
@@ -475,6 +487,8 @@ function ToolButton({
   /** The tile's label in this group, when it isn't the tool's own. */
   label?: string;
   ready: boolean;
+  /** Why it doesn't run here (a read-only tab), said in its hint. */
+  blocked?: string | undefined;
   shortcut: string | undefined;
   pressed: boolean;
   onRun(): void;
@@ -487,9 +501,11 @@ function ToolButton({
   const tooltip = {
     label: label ?? tool.label,
     shortcut,
-    hint: unavailable
-      ? (tool.unavailable ?? `${tool.hint} Arrives with ${tool.comesWith}.`)
-      : tool.hint,
+    hint: blocked
+      ? `${tool.hint} ${blocked}`
+      : unavailable
+        ? (tool.unavailable ?? `${tool.hint} Arrives with ${tool.comesWith}.`)
+        : tool.hint,
     demo: <ToolDemo tool={tool.id} />,
     footer: 'F1 for more',
   };
