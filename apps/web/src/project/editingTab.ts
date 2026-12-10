@@ -259,6 +259,8 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
   const claiming = new Map<string, Promise<Holding | undefined>>();
   /** How each live seat stops when the page goes into the back/forward cache. */
   const seats = new Set<() => void>();
+  /** The tab let go on its way into the back/forward cache: a lock granted later goes at once. */
+  let pageLeft = false;
 
   /**
    * Requests the lock; resolves with the tab's new hold once granted, or
@@ -272,7 +274,9 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
     new Promise<Holding | undefined>((resolve, reject) => {
       locks
         .request(lockName(id), request, async (lock) => {
-          if (!lock || request.signal?.aborted || !(await keep())) {
+          // Granted after the page went into the back/forward cache (a request
+          // on its way then): let go at once.
+          if (!lock || pageLeft || request.signal?.aborted || !(await keep())) {
             resolve(undefined);
             return;
           }
@@ -337,6 +341,7 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
     leave(first) {
       if (seats.size === 0 && held.size === 0) return false;
       if (first && !first()) return false;
+      pageLeft = true;
       for (const stop of [...seats]) stop();
       for (const [id, holding] of [...held]) {
         holding.gone = true;
@@ -377,6 +382,12 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
       const heard = new Map<string, Ask>();
       let handler: TakeOverHandler | undefined;
       let handing = false;
+      /**
+       * Withdraws this page's request for the ask lock while it waits in the
+       * queue: when the page ends, a page frozen in the back/forward cache
+       * must not be granted it later and hold it there.
+       */
+      let askAbort: AbortController | undefined;
 
       const use = (h: Holding) => {
         h.users++;
@@ -534,6 +545,7 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
       const ask = (takeOver: boolean, bound: number): Promise<Ended | 'none'> => {
         const started = Date.now();
         const controller = new AbortController();
+        askAbort = controller;
         const timer = setTimeout(() => controller.abort(), bound);
         return locks
           .request(askName(id), { signal: controller.signal }, () => {
@@ -557,7 +569,10 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
             return ended;
           })
           .catch(() => 'no-answer' as const)
-          .finally(() => clearTimeout(timer));
+          .finally(() => {
+            clearTimeout(timer);
+            if (askAbort === controller) askAbort = undefined;
+          });
       };
 
       /**
@@ -608,6 +623,8 @@ export function createEditingTabs(options: EditingTabsOptions): EditingTabs {
       /** Ends everything of this page: a request, waiting, the take-over handler. */
       const end = () => {
         closed = true;
+        askAbort?.abort();
+        askAbort = undefined;
         stopListening();
         watching?.abort();
         watching = undefined;

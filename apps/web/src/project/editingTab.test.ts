@@ -692,6 +692,43 @@ describe('editing tab (ADR-0170)', () => {
     expect(nothing).not.toHaveBeenCalled();
   });
 
+  it('a page that left asks for no lock any more: a queued ask is withdrawn, a late grant let go at once', async () => {
+    const { open, manager } = browser();
+    const ASK = `extrudo-editing-ask:${ID}`;
+    const one = handsOver(open().tabs);
+    await one.claim();
+    const second = open();
+    const two = second.tabs.seat(ID);
+    void two.claim();
+    await run(OPEN_MS);
+    // Another tab holds the ask lock: this tab's "Edit here instead" waits in its queue.
+    const other = gate();
+    void manager.tab().request(ASK, {}, () => other.done);
+    void two.takeOver();
+    await run(5);
+    // The page goes into the back/forward cache and is frozen there.
+    expect(second.tabs.leave()).toBe(true);
+    second.locks.freeze();
+    other.end();
+    await run(5);
+    // A frozen page granted the ask lock would hold it, and every waiting tab would yield to it.
+    expect(manager.held(ASK)).toBe(false);
+
+    // A lock request already on its way when the page left: once granted, it goes at once,
+    // even though the page's own last stores (frozen with it) never end.
+    const never = gate();
+    const third = open(() => never.done);
+    const seat = third.tabs.seat('p2' as ProjectId);
+    third.locks.freeze();
+    const claimed = seat.claim();
+    await run(5);
+    expect(third.tabs.leave()).toBe(true);
+    third.locks.thaw();
+    await run(5);
+    expect(await claimed).toBe(false);
+    expect(manager.held('extrudo-editing:p2')).toBe(false);
+  });
+
   it('runs the start-up recovery of a design only while no tab holds it', async () => {
     const { open } = browser();
     const first = open();

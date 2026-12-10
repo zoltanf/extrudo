@@ -11,7 +11,9 @@
  * grants (`holdGrants`) or messages (`hold`) back and let them go in the order
  * it needs, and hold `query` answers back (`holdQueries`, each answering what
  * was held when it was asked), so another tab's message lands while a tab is
- * still deciding whether to keep a lock it was granted.
+ * still deciding whether to keep a lock it was granted. A tab can be frozen
+ * (`freeze`, as in the back/forward cache): a lock granted to it is held, but
+ * its callback runs only once it is thawed.
  */
 import type { TabChannel, TabLocks, TabMessage } from './editingTab';
 
@@ -27,6 +29,7 @@ export function fakeLockManager() {
   let nextClient = 1;
   let grantsHeld: string[] | undefined;
   let queriesHeld: (() => void)[] | undefined;
+  const frozen = new Map<number, { thawed: Promise<void>; thaw(): void }>();
 
   const next = (name: string) => {
     if (holders.has(name)) return;
@@ -49,7 +52,8 @@ export function fakeLockManager() {
       release = r;
     });
     holders.set(name, { client, release });
-    const result = Promise.resolve().then(() => callback({ name }));
+    const thawed = frozen.get(client)?.thawed ?? Promise.resolve();
+    const result = thawed.then(() => callback({ name }));
     const free = () => {
       if (holders.get(name)?.client === client) holders.delete(name);
       next(name);
@@ -68,7 +72,7 @@ export function fakeLockManager() {
 
   return {
     /** A tab: its own client id, its locks let go of by `crash`. */
-    tab(): TabLocks & { crash(): void; client: number } {
+    tab(): TabLocks & { crash(): void; freeze(): void; thaw(): void; client: number } {
       const client = nextClient++;
       return {
         client,
@@ -102,6 +106,17 @@ export function fakeLockManager() {
           if (!queriesHeld) return Promise.resolve(answer);
           const waiting = queriesHeld;
           return new Promise((resolve) => waiting.push(() => resolve(answer)));
+        },
+        freeze() {
+          let thaw = () => {};
+          const thawed = new Promise<void>((r) => {
+            thaw = r;
+          });
+          frozen.set(client, { thawed, thaw });
+        },
+        thaw() {
+          frozen.get(client)?.thaw();
+          frozen.delete(client);
         },
         crash() {
           dead.add(client);
