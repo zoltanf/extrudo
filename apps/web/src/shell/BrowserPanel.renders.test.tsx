@@ -7,6 +7,7 @@
  */
 import {
   type BodyId,
+  type ComponentId,
   createDocument,
   createDocumentStore,
   type Feature,
@@ -177,6 +178,48 @@ describe('BrowserPanel rows (ADR-0159 §7)', () => {
     ) as HTMLElement;
     fireEvent.keyDown(row, { key: 'Delete' });
     expect(v.removed).toEqual([['b3', 'b4']]);
+  }, 30_000);
+
+  it('in a read-only tab, a row says why its Delete and F2 change nothing, and a body does not drag (ADR-0170)', () => {
+    const v = view();
+    const refused = vi.fn();
+    const reason = 'This tab is read-only: the design is open for editing in another tab.';
+    v.change({ readOnly: reason, onRefuse: refused });
+    const body = v.out.container.querySelector('[data-body="b3"]') as HTMLElement;
+    const row = body.querySelector('button[aria-pressed]') as HTMLElement;
+    fireEvent.keyDown(row, { key: 'Delete' });
+    fireEvent.keyDown(row, { key: 'F2' });
+    expect(v.removed).toEqual([]);
+    expect(refused).toHaveBeenCalledTimes(2);
+    expect(body.getAttribute('draggable')).toBe('false');
+    expect(v.out.container.querySelector('[aria-label="Rename Plate 4"]')).toBeNull();
+  }, 30_000);
+
+  it("in a read-only tab, a folder's F2 says why, and the origin's eye and menu work (ADR-0170)", () => {
+    const v = view();
+    const refused = vi.fn();
+    const reason = 'This tab is read-only: the design is open for editing in another tab.';
+    v.change({ readOnly: reason, onRefuse: refused }, (doc) => ({
+      ...doc,
+      components: [{ id: 'c1' as ComponentId, name: 'Lid', visible: true }],
+    }));
+    const folder = v.out.container.querySelector('[data-component="c1"]') as HTMLElement;
+    const label = [...folder.querySelectorAll('button')].find((b) => b.textContent === 'Lid');
+    fireEvent.keyDown(label as HTMLElement, { key: 'F2' });
+    expect(refused).toHaveBeenCalledTimes(1);
+    expect(v.out.container.querySelector('[aria-label="Rename Lid"]')).toBeNull();
+    // The origin is view state: its eye and its header's menu (Show or Hide all) stay on.
+    const header = (name: string) =>
+      [...v.out.container.querySelectorAll('button[aria-expanded]')].find((b) =>
+        b.textContent?.includes(name),
+      )?.parentElement as HTMLElement;
+    expect(header('Origin').hasAttribute('data-disabled')).toBe(false);
+    expect(
+      (v.out.container.querySelector('[aria-label="Hide all origin"]') as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+    // The design's folders stay shut.
+    expect(header('Sketches').hasAttribute('data-disabled')).toBe(true);
   }, 30_000);
 
   it("a body row renders when its entry's metadata changes, and only that row", () => {

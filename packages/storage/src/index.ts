@@ -16,9 +16,16 @@ export {
   type BrowserProjectStoreOptions,
   createBrowserProjectStore,
 } from './browser';
-export { type FileStore, memoryFiles, opfsFiles } from './files';
+export {
+  type FileStore,
+  fencedFiles,
+  memoryFiles,
+  opfsFiles,
+  WritesStoppedError,
+} from './files';
 export { FOLDER_HANDLE_KEY, type HandleStore, idbHandles, memoryHandles } from './handles';
 export {
+  fencedIndex,
   idbFiles,
   idbIndex,
   memoryIndex,

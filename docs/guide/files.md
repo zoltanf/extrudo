@@ -150,6 +150,36 @@ Google Drive has touched its date. **Unlink the folder** leaves the files where 
 This is handy for keeping designs in a synced folder, or in a repository. Firefox and Safari do
 not offer folder access, and there the tile and the section are not shown.
 
+## One design in two tabs
+
+A design is edited in one browser tab at a time. Open it in a second tab (or in a tab and the
+installed app's window) and the second shows it **read-only**: the top bar says **Read-only**
+where it usually says **Saved**, and a notice at the top of the 3D view says **Open in another
+tab.** You can still look around, select, measure, take section views and export from it;
+everything that would change the design is greyed out or says why, and nothing is saved from
+that tab.
+
+- **Edit here instead** moves the editing to this tab. The other tab checks it can save, saves
+  your work (including its last write to a linked file) as it turns read-only, and this tab then
+  opens the design as saved. An open feature dialog in the other tab closes without applying, as
+  when you leave a design; an open sketch keeps what you drew. If the other tab can't save (its
+  top bar says **Couldn't save**) or doesn't answer (a background tab the browser has frozen), it
+  keeps what it has and this tab says so. If its last save takes longer than 10 seconds (a linked
+  file on a slow network drive), this tab stops waiting and says the other tab is still saving.
+- When the editing tab is closed, the read-only tab says **The other tab was closed.** Click
+  **Edit here** to open the design as saved and edit it. It doesn't switch by itself, because
+  what it shows may be older than what was saved.
+- Reloading the editing tab, going to the home screen and back in it, or leaving it for another
+  page and coming back with **Back**, brings it back as the editing tab if no other tab edits
+  the design meanwhile, even with read-only tabs open. Edits the closing tab had no time to save
+  are kept and are in the design the next editing tab opens. If the browser has no room to store
+  them then, the design opens with them as unsaved changes and the top bar says
+  **Couldn't save** until it can.
+
+A read-only tab doesn't follow the editing tab's changes as they happen; reload it to see the
+latest saved state. In browsers without the Web Locks API every tab edits, and the last save
+wins. The desktop app has one window and is not affected.
+
 ## Offline, and updates
 
 After your first visit, Extrudo keeps itself in your browser, so it opens without a connection,

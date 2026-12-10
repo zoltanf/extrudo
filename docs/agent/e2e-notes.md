@@ -3347,6 +3347,71 @@ Moved out of `CLAUDE.md` on 2026-10-12. Read the entries for the specs you write
 - See `e2e/onboarding.spec.ts`: the tour steps in `tutorial.spec.ts` and
   `onboarding.spec.ts` share the same notes.
 
+
+### `e2e/two-tabs.spec.ts`
+
+- **One editing tab per design** (ADR-0170). Two pages of one context are two tabs: they share
+  Web Locks and `BroadcastChannel`s. `context.newPage()` + `goto(url)` opens the second tab; wait
+  for the viewport's `data-ready`. Hooks: `[data-read-only-pill]` (the app bar's pill; its text
+  carries the `Save status` role/name, "Read-only"), `[data-editing-notice]` with value
+  `elsewhere` (A) or `closed` (B), `role="status"`; the read-only title is a plain span with
+  `title=<name>` under `[data-title-group]` (no rename button). The chips' `<ol>` ("Features") is
+  `inert`. Ribbon tiles carry `aria-disabled="true"` inside the `group` named after the ribbon
+  group. Stored state is read from IndexedDB `extrudo` › `projects` with a string `evaluate`
+  (the e2e tsconfig has no DOM lib: in-page code goes in strings). Failing or hanging writes:
+  patch `FileSystemFileHandle.prototype.createWritable` in the page (`writes(page, …)` in
+  `helpers.ts`, shared with the cache spec); "Couldn't save" retries on a click. A take-over's
+  answer wait is shortened to 2.5 s (`ANSWER_MS`) with the init script
+  `window.__extrudoTakeOverMs = 2500` on the asking tab (it may only shorten
+  `TAKE_OVER_ANSWER_MS`; shorter left the editing tab too little time to answer on CI); a wait
+  that must outlast it uses `ANSWER_MS + 1000`. A late "handing over" is made by the init script
+  `LATE_HAND_OVER` on the asking tab: it wraps `BroadcastChannel.prototype.onmessage`'s setter
+  and delivers `handing-over` messages `ANSWER_MS + 1500` late; with the hanging linked write
+  (`hangingLinkedWrite`) the lock comes only after the toast, so the late answer is what makes
+  the tab edit. The refused toast lives 6 s (`TOAST_LIFETIME_MS`): check it is gone right after
+  the tab edits, with a short timeout. **Trap:** `Page.setWebLifecycleState` "frozen" on one
+  page froze its sibling page too (same renderer process), so "does not answer" is tested with a
+  write that hangs past `TAKE_OVER_ANSWER_MS` instead. The same-tab test records any read-only
+  flash with a `MutationObserver` and navigates by `location.hash` (the logo is
+  `[data-topbar-logo]`, named "Extrudo extrudo"). The narrow check (760 px) keeps the notice
+  inside the view, right of the browser and left of the `group` "ViewCube" (the notice's row is
+  padded 148 px on both sides).
+- `[data-editing-notice]` is the live region itself (`role="status"`, `aria-live="polite"`); it
+  is there, without the attribute's value, while the page loads the design for editing, and its
+  box fills a frame after it mounts. The take-over button is `aria-disabled`/`aria-busy` while
+  asking (not `disabled`, so focus stays). The pill's hint is `#read-only-hint`
+  (`toHaveAccessibleDescription`). "Writes nothing" is checked with an init script that records
+  every `createWritable`, `removeEntry`, IndexedDB write to `projects`/`files` and rescue-copy
+  write from the page's first script (`writeRecorder`, on both tabs), then a simulated
+  `visibilitychange` to hidden and a `pagehide` in the read-only tab, then the same in the
+  editing tab with an edit not saved yet: once the editing tab's `write document.json` is
+  recorded, the read-only tab's list is read (no fixed wait). A synthetic `pagehide` has
+  `persisted` false, so it never lets the locks go. `writes(page, how, only)` limits a fail/hang to one
+  file name (the linked file `Clip.extrudo`); `reads(page, 'fail')` makes `getFile` reject.
+  `page.close({ runBeforeUnload: true })` runs `pagehide` (the rescue copy); plain `close()`
+  does not. The linked-folder test uses `folderStub` from `helpers.ts` (shared with
+  `linked-folder.spec.ts`) on both pages. **Back/forward cache** (`e2e/two-tabs-bfcache.spec.ts`): Playwright
+  launches Chromium with `--disable-back-forward-cache`; the spec drops it with a top-level
+  `test.use({ launchOptions: { ignoreDefaultArgs } })` (it forces a worker of its own, so it
+  can't sit in a `describe` of another spec; `executablePath` repeated), navigates the editing page to
+  `favicon.svg` and back with `goBack({ waitUntil: 'commit' })`. **Trap:** Chromium never caches a
+  page that listens on WebHID (`notRestoredReasons` says `webhid`; the 3D mouse does), so the
+  spec defines `Navigator.prototype.hid` as undefined in an init script. A page restored from the
+  cache fires no `load`; the spec proves the cache was used by a `pageshow` `persisted` mark in
+  `sessionStorage`, which survives the reload the app does then. **Trap:** Playwright's default
+  headless shell (CI) never caches a page at all; the spec asks for `channel: 'chromium'` (the
+  full build, which `playwright install chromium` also installs) unless `PLAYWRIGHT_CHROMIUM_PATH`
+  is set. The `cacheable` init script also notes the page events in `sessionStorage` (the first
+  test pins Chrome's order: `pagehide` with `persisted`, then `visibilitychange` hidden). The
+  stale-write test hangs the linked file's write (`writes(page, 'hang', 'Clip.extrudo')`; the
+  linked write is throttled by `LINK_THROTTLE_MS`, so poll `__hung` up to 15 s), releases it from
+  a `pageshow` listener added with `evaluate`, and delays the reload's navigation request 1.5 s
+  with `page.route` so the restored document lives long enough for a stale write to land.
+  **Trap:** a save frozen in the cache holds the store's entry lock, and the other tab's next save
+  then evicts the cached page (no `restored` mark): test a write in flight with the linked file,
+  which holds no lock. **Trap:** reload once: a second `location.reload()` (from both `pageshow`
+  and `visibilitychange`) aborts `goBack` with `net::ERR_ABORTED`.
+
 ### `e2e/user-fonts.spec.ts`
 
 - **User fonts e2e** (`e2e/user-fonts.spec.ts`, P4-03b): both Font selects

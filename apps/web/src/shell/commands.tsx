@@ -696,6 +696,83 @@ function noJoint(ctx: CommandContext, command: AppCommand): AppCommand {
   return { ...command, unavailable: reason, run: () => ctx.notify('info', reason) };
 }
 
+/**
+ * The tools that run in a read-only tab (ADR-0170): they look at, measure or
+ * export the design, or open another one, and change nothing of it. Every
+ * other tool, including any added later, is unavailable there.
+ */
+export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  'measure',
+  'section',
+  'printInfo',
+  'overhang',
+  'wallThickness',
+  'export',
+  'exportSketch',
+  'exportProject',
+  'exportScript',
+  'slicer',
+  'render',
+  'newDesign',
+  'openFile',
+  'allDesigns',
+  'importProject',
+  'plugins',
+]);
+
+/** The other commands a read-only tab runs: the camera, panels, settings, help, the theme. */
+const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set([
+  'fit',
+  'lookAtSelection',
+  ...VIEWS.map((v) => v.id),
+  'toggleAnnotations',
+  'toggleBrowser',
+  'openSettings',
+  'markingMenuStyle',
+  'customizeMarkingMenu',
+  'notificationHistory',
+  'checkJointClearance',
+  'quit',
+  'clearRecent',
+  'checkForUpdates',
+  'tutorial',
+  'help',
+  'docsGuide',
+  'docsTutorials',
+  'docsExamples',
+  'docsTools',
+  'reportBug',
+  'whatsNew',
+  'about',
+]);
+
+/** Whether the command `id` runs in a read-only tab (ADR-0170): it changes nothing of the design. */
+export function runsReadOnly(id: string): boolean {
+  return (
+    READ_ONLY_TOOLS.has(id) ||
+    READ_ONLY_COMMANDS.has(id) ||
+    id.startsWith('namedView:') ||
+    id.startsWith('theme-')
+  );
+}
+
+/**
+ * The commands of a read-only tab (ADR-0170): one that would change the
+ * design stays listed, unavailable with `reason`, and says it when run (by
+ * its key, from search, from a menu).
+ */
+export function readOnlyCommands(
+  commands: readonly AppCommand[],
+  reason: string,
+  notify: (tone: 'info', text: string) => void,
+): AppCommand[] {
+  return commands.map((command) =>
+    runsReadOnly(command.id)
+      ? command
+      : { ...command, unavailable: reason, run: () => notify('info', reason) },
+  );
+}
+
 /** Whether a tool runs: built, or made ready by a registered feature dialog (P2-05). */
 export function isToolReady(tool: Pick<Tool, 'id' | 'comesWith'>, ready?: ReadonlySet<string>) {
   return tool.comesWith === undefined || (ready?.has(tool.id) ?? false);

@@ -469,8 +469,10 @@ amendment:
 
 **Not covered.**
 
-- The queue is per open design in one tab. Two tabs with the same design
-  open each have their own queue and are not coordinated.
+- (The queue is per open design in one tab; two tabs with the same design
+  open: covered by ADR-0170, one editing tab per design, where only one tab
+  has a queue at a time. Without the Web Locks API they are still not
+  coordinated.)
 - (A design opened again while its close write or a load still ran: covered
   by the amendment "the index entry, and a design opened again".)
 - A step that never settles (a write hung on a network drive) now holds up
@@ -758,10 +760,10 @@ design shut until a reload (only its linked-file work waits with no bound).
 
 **Not covered.**
 
-- Two tabs with one design open each have their own queue and are not
-  coordinated (the entry's updates are ordered across tabs, not the links'
-  meaning), and a design opened in another tab does not wait for this tab's
-  close.
+- (Two tabs with one design open, and a design opened in another tab while
+  this tab's close still runs: covered by ADR-0170. One tab edits; the lock
+  passes to another only once this tab's close, its linked write included,
+  has ended. Without the Web Locks API each tab still has its own queue.)
 - A linked-file step that never settles still holds up every other
   linked-file action of its page (amendment "one owner"), and now of every
   page of that design opened after it: a reopen opens after 10 s (later ones

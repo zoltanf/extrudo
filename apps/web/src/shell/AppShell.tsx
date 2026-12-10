@@ -41,6 +41,7 @@ import {
   type ComponentProps,
   type CSSProperties,
   lazy,
+  type ReactNode,
   Suspense,
   useCallback,
   useEffect,
@@ -291,6 +292,8 @@ import {
   commandShortcuts,
   DRAWING_IMPORT_UNAVAILABLE,
   modelOnlyReason,
+  readOnlyCommands,
+  runsReadOnly,
 } from './commands';
 import type { DocsPage } from './docsLinks';
 import { docsPath } from './docsLinks';
@@ -385,6 +388,16 @@ interface DrawingTools {
 }
 
 export interface AppShellProps {
+  /**
+   * Read-only (ADR-0170): why nothing of the design changes here (another tab
+   * edits it). Every command, tile and control that would change it is
+   * unavailable with this as its reason; looking around, selecting,
+   * measuring and exporting work. The document store and the platform
+   * enforce it; this only shows it.
+   */
+  readOnly?: string | undefined;
+  /** Shown at the top centre of the 3D view: a read-only tab's notice (ADR-0170). */
+  viewNotice?: ReactNode;
   store: DocumentStore;
   session: SessionStore;
   model: ModelStore<BodyMesh>;
@@ -511,6 +524,8 @@ function Shell({
   toasts,
   dialogs = APP_DIALOGS,
   kernel,
+  readOnly,
+  viewNotice,
 }: AppShellProps) {
   const { choice, setChoice } = useTheme(platform.preferences);
   const browser = usePanel(platform.preferences, { key: 'browser', size: 248, min: 220, max: 480 });
@@ -1633,8 +1648,8 @@ function Shell({
   }, [dialog, jointDialog, store]);
   // `listing` builds a mode's commands for the Customize Marking Menu dialog: what the mode
   // offers whatever is selected now (Delete, Repeat last and the construction toggle included).
-  const commandBuilder = (m: EditMode, listing: boolean) =>
-    buildCommands({
+  const commandBuilder = (m: EditMode, listing: boolean) => {
+    const built = buildCommands({
       mode: m,
       keysFor: keysOf,
       runTool: (tool) => {
@@ -1795,6 +1810,9 @@ function Shell({
           },
         }),
     });
+    // A read-only tab (ADR-0170): what would change the design stays listed, unavailable.
+    return readOnly ? readOnlyCommands(built, readOnly, notify) : built;
+  };
   // Kept by hand: left to the compiler, a plain `commandBuilder(mode, false)` is called on every
   // render, and with it everything built from the commands (ADR-0159 §6).
   // biome-ignore lint/correctness/useExhaustiveDependencies: the compiler memoises `commandBuilder`.
@@ -1897,7 +1915,7 @@ function Shell({
           { keys: 'Enter', run: () => void jointDialog.ok() },
         ]
       : []),
-    ...commandShortcuts(commands, { undo: undoKey }),
+    ...commandShortcuts(commands, readOnly ? {} : { undo: undoKey }),
     ...keysOf('search').map((keys) => ({ keys, run: () => setSearch({ from: 'centre' }) })),
     ...keysOf('searchAtPointer').map((keys) => ({ keys, run: searchAtPointer })),
     ...(picking ? [{ keys: 'Escape', run: () => cancelCreateSketch(stores) }] : []),
@@ -2102,10 +2120,16 @@ function Shell({
         redefinePlane: (id) => startRedefineLater.get()(id),
         isStopped: (id) => kernel?.isStopped?.(id) ?? false,
         retryStopped: (id) => void kernel?.retry?.(id),
+        readOnly,
       }),
-    [stores, notify, session, dialog, dialogs, picking, kernel, startRedefineLater],
+    [stores, notify, session, dialog, dialogs, picking, kernel, startRedefineLater, readOnly],
   );
   const run = (tool: ToolId) => {
+    // A read-only tab runs only what changes nothing of the design (ADR-0170).
+    if (readOnly && !runsReadOnly(tool)) {
+      notify('info', readOnly);
+      return;
+    }
     // Any other command ends the Joint dialog (P6-05), as it ends a feature dialog.
     if (tool !== 'joint') jointDialog?.cancel();
     // The Joint dialog (P6-05, ADR-0081 §6): no feature, no preview recompute.
@@ -3083,6 +3107,7 @@ function Shell({
           onQuit={platform.menus ? () => void quitApp() : undefined}
           onCloseDesign={platform.menus ? undefined : fileActions.home}
           agent={platform.agent}
+          readOnly={readOnly}
         />
         <TutorialCard tutorial={tutorial} />
         <Toolbar
@@ -3108,6 +3133,7 @@ function Shell({
           onRun={runLatest}
           onChangeShortcut={changeShortcut}
           ready={ready}
+          readOnly={readOnly}
           hidden={macroHidden}
           pluginItems={pluginItems}
           {...(recentFiles && { recentFiles })}
@@ -3125,6 +3151,8 @@ function Shell({
         >
           <div className="pointer-events-none absolute inset-y-0 left-0 z-10 flex">
             <BrowserPanel
+              readOnly={readOnly}
+              onRefuse={readOnly ? () => notify('info', readOnly) : undefined}
               store={store}
               viewport={viewport}
               activeSketchId={activeSketchId}
@@ -3334,6 +3362,17 @@ function Shell({
                     },
                   })}
                 >
+                  {/* A read-only tab's notice (ADR-0170): top centre of the part of the view the
+                    browser leaves open, clear of the ViewCube on either side so it stays
+                    centred, wrapping inside that on a narrow window. */}
+                  {viewNotice && (
+                    <div
+                      className="pointer-events-none absolute top-3 right-0 z-20 flex justify-center px-[148px]"
+                      style={{ left: 'var(--x-browser-inset, 0px)' }}
+                    >
+                      <div className="pointer-events-auto min-w-0 max-w-full">{viewNotice}</div>
+                    </div>
+                  )}
                   {chordPrefix !== undefined && (
                     <ChordHint prefix={chordPrefix} commands={commands} />
                   )}
@@ -3674,6 +3713,7 @@ function Shell({
           />
         ) : (
           <Timeline
+            readOnly={readOnly}
             store={store}
             activeSketch={activeSketch?.name}
             actions={featureActions}

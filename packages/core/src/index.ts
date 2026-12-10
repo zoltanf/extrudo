@@ -116,6 +116,7 @@ export {
   createSessionStore,
   type DocumentState,
   type DocumentStore,
+  type DocumentStoreOptions,
   type EditMode,
   type FeatureStatus,
   type GeneratedFeatureStatus,

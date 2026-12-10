@@ -1,6 +1,7 @@
 import type { HandleStore } from '@extrudo/storage';
-import { memoryHandles } from '@extrudo/storage';
+import { memoryHandles, WritesStoppedError } from '@extrudo/storage';
 import { afterEach, describe, expect, it } from 'vitest';
+import { resetLeaving, watchLeaving } from '../project/leaving';
 import { type FolderFile, folderAccess, LinkedFileError, webFolders } from './folders';
 
 /** A directory handle of our own, since Node has none: files in a Map. */
@@ -76,7 +77,21 @@ const pickerOf = (value: unknown) => {
 
 afterEach(() => {
   Reflect.deleteProperty(globalThis, 'showDirectoryPicker');
+  resetLeaving();
 });
+
+/** The page lets go on its way into the back/forward cache: it writes nothing more (ADR-0170). */
+function stopWrites() {
+  const target = Object.assign(new EventTarget(), { reload() {} });
+  watchLeaving(
+    (first) => first(),
+    target,
+    () => true,
+  );
+  const hide = new Event('pagehide');
+  Object.defineProperty(hide, 'persisted', { value: true });
+  target.dispatchEvent(hide);
+}
 
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
@@ -141,6 +156,17 @@ describe('webFolders (P4-09, ADR-0065 §3)', () => {
       String.fromCharCode(7, 8, 9),
     );
     expect(folder.files.has('Bracket.extrudo')).toBe(true);
+  });
+
+  it('creates no file once the page stopped writing (ADR-0170)', async () => {
+    const folder = fakeDirectory();
+    pickerOf(async () => folder.directory);
+    const link = await webFolders(memoryHandles()).link();
+    stopWrites();
+    await expect(link?.write('New.extrudo', new Uint8Array([1]))).rejects.toBeInstanceOf(
+      WritesStoppedError,
+    );
+    expect(folder.files.has('New.extrudo')).toBe(false);
   });
 
   it('says a file that is not there is not there', async () => {

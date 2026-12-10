@@ -1,5 +1,5 @@
 import { type DocumentStore, renameDocument } from '@extrudo/core';
-import { History, Redo2, Search, Undo2 } from 'lucide-react';
+import { History, Lock, Redo2, Search, Undo2 } from 'lucide-react';
 import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 import { useStore } from 'zustand';
 import { AgentIndicator } from '../agent/AgentIndicator';
@@ -112,6 +112,12 @@ export interface AppBarProps {
   onCloseDesign?: (() => void) | undefined;
   /** The desktop MCP server: the "Agent connected" badge (P6-08); absent on the web. */
   agent?: AgentBridge | undefined;
+  /**
+   * Read-only (ADR-0170): another tab edits the design. The save state gives
+   * way to a "Read-only" pill whose hint is this text, and undo, redo and
+   * the rename are disabled.
+   */
+  readOnly?: string | undefined;
 }
 
 /** A command's first key as it reads here ("Ctrl+K"); `keys` from `useKeysFor` (live). */
@@ -154,6 +160,7 @@ export function AppBar({
   onQuit,
   onCloseDesign,
   agent,
+  readOnly,
 }: AppBarProps) {
   const keysFor = useKeysFor();
   const name = useStore(store, (s) => s.doc.name);
@@ -180,13 +187,15 @@ export function AppBar({
           label="Undo"
           shortcut={keyLabel(keysFor('undo'))}
           hint={
-            dialogOpen
-              ? 'Cancel the open dialog.'
-              : undoLabel
-                ? `Undo “${undoLabel}”.`
-                : 'Nothing to undo.'
+            readOnly
+              ? readOnly
+              : dialogOpen
+                ? 'Cancel the open dialog.'
+                : undoLabel
+                  ? `Undo “${undoLabel}”.`
+                  : 'Nothing to undo.'
           }
-          disabled={!canUndo && !dialogOpen}
+          disabled={!!readOnly || (!canUndo && !dialogOpen)}
           onClick={onUndo}
         >
           <Undo2 size={18} strokeWidth={1.75} />
@@ -194,8 +203,8 @@ export function AppBar({
         <IconButton
           label="Redo"
           shortcut={keyLabel(keysFor('redo'))}
-          hint={redoLabel ? `Redo “${redoLabel}”.` : 'Nothing to redo.'}
-          disabled={!canRedo}
+          hint={readOnly ?? (redoLabel ? `Redo “${redoLabel}”.` : 'Nothing to redo.')}
+          disabled={!!readOnly || !canRedo}
           onClick={onRedo}
         >
           <Redo2 size={18} strokeWidth={1.75} />
@@ -207,6 +216,7 @@ export function AppBar({
         name={name}
         autosave={autosave}
         onVersionHistory={file.versionHistory}
+        readOnly={readOnly}
       />
 
       <div className="flex shrink-0 items-center gap-1">
@@ -272,14 +282,17 @@ function TitleGroup({
   name,
   autosave,
   onVersionHistory,
+  readOnly,
 }: {
   store: DocumentStore;
   name: string;
   autosave: Autosaver;
   /** Opens Version history: the save state is its button (owner, 2026-10-24). */
   onVersionHistory: (() => void) | undefined;
+  /** Read-only (ADR-0170): the pill's hint; the name can't be renamed. */
+  readOnly?: string | undefined;
 }) {
-  const history = onVersionHistory ? HISTORY_WIDTH : 0;
+  const history = onVersionHistory && !readOnly ? HISTORY_WIDTH : 0;
   const area = useRef<HTMLDivElement>(null);
   const nameProbe = useRef<HTMLSpanElement>(null);
   const statusProbe = useRef<HTMLSpanElement>(null);
@@ -312,12 +325,23 @@ function TitleGroup({
         data-title-fit={fit}
         data-title-group=""
       >
-        <ProjectName store={store} name={name} />
-        <SaveStatus
-          autosave={autosave}
-          compact={fit !== 'full'}
-          onVersionHistory={onVersionHistory}
-        />
+        {readOnly ? (
+          <>
+            <span className={`${NAME_CLASS} min-w-0 truncate`} title={name}>
+              {name}
+            </span>
+            <ReadOnlyPill hint={readOnly} compact={fit !== 'full'} />
+          </>
+        ) : (
+          <>
+            <ProjectName store={store} name={name} />
+            <SaveStatus
+              autosave={autosave}
+              compact={fit !== 'full'}
+              onVersionHistory={onVersionHistory}
+            />
+          </>
+        )}
       </div>
       {/* Natural widths, never seen. */}
       <div
@@ -328,7 +352,11 @@ function TitleGroup({
           {name}
         </span>
         <span ref={statusProbe} className="inline-block">
-          <SaveStatus autosave={autosave} onVersionHistory={onVersionHistory} probe />
+          {readOnly ? (
+            <ReadOnlyPill hint={readOnly} probe />
+          ) : (
+            <SaveStatus autosave={autosave} onVersionHistory={onVersionHistory} probe />
+          )}
         </span>
       </div>
     </div>
@@ -382,6 +410,51 @@ function ProjectName({ store, name }: { store: DocumentStore; name: string }) {
         </Button>
       </form>
     </Popover>
+  );
+}
+
+/**
+ * In place of the save state in a read-only tab (ADR-0170): a lock and
+ * "Read-only" in the warning tone. Narrow, the lock stays and the word is
+ * for screen readers, as the save state's dot does.
+ */
+function ReadOnlyPill({
+  hint,
+  compact = false,
+  probe = false,
+}: {
+  hint: string;
+  compact?: boolean;
+  probe?: boolean;
+}) {
+  const pill = (
+    <span
+      className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-warning/15 px-2 text-sm font-medium text-warning focus-visible:outline-2 focus-visible:outline-accent"
+      data-read-only-pill={probe ? undefined : ''}
+      // Reachable by keyboard: focus shows the hint, and screen readers read it as its description.
+      tabIndex={probe ? undefined : 0}
+      aria-describedby={probe ? undefined : 'read-only-hint'}
+    >
+      <Lock size={13} strokeWidth={2.25} aria-hidden="true" />
+      {probe ? (
+        <span>Read-only</span>
+      ) : (
+        <span role="status" aria-label="Save status" className={compact ? 'sr-only' : ''}>
+          Read-only
+        </span>
+      )}
+    </span>
+  );
+  if (probe) return pill;
+  return (
+    <>
+      <Tooltip label="Read-only" hint={hint}>
+        {pill}
+      </Tooltip>
+      <span id="read-only-hint" className="sr-only">
+        {hint}
+      </span>
+    </>
   );
 }
 

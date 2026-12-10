@@ -10,7 +10,8 @@
  * only `.extrudo` files; nothing here writes anything but those.
  */
 import { FILE_EXTENSION } from '@extrudo/core';
-import type { HandleStore } from '@extrudo/storage';
+import { type HandleStore, WritesStoppedError } from '@extrudo/storage';
+import { pageWrites } from '../project/leaving';
 
 /** `granted`, `prompt` or `denied`: the browser's own vocabulary. */
 export type FolderPermission = PermissionState;
@@ -142,14 +143,23 @@ function linkOf(handle: PermittedHandle): FolderLink {
       return readFile(handle);
     },
     async write(name, bytes) {
+      // Before the handle: making it creates the file.
+      if (!pageWrites()) throw new WritesStoppedError();
       const handle = await fileHandle(name, true);
       if (!handle) throw new LinkedFileError(`Couldn't write ${name} in ${dir.name}.`);
+      if (!pageWrites()) throw new WritesStoppedError();
       const writable = await handle.createWritable();
+      // A page that let go on its way into the back/forward cache meanwhile
+      // lands nothing (ADR-0170): the file keeps what it had.
+      let stopped = false;
       try {
         await writable.write(bytes as Uint8Array<ArrayBuffer>);
+        stopped = !pageWrites();
       } finally {
-        await writable.close();
+        if (stopped) await writable.abort().catch(() => {});
+        else await writable.close();
       }
+      if (stopped) throw new WritesStoppedError();
       return { modified: (await handle.getFile()).lastModified };
     },
   };

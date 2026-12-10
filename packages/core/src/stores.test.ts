@@ -28,6 +28,29 @@ describe('document store', () => {
     expect(store.getState().doc.name).toBe('Bracket');
   });
 
+  it('changes nothing while read-only, by any method, and throws nothing (ADR-0170)', () => {
+    const store = createDocumentStore(sampleDocument(), { readOnly: true });
+    const s = () => store.getState();
+    const before = s().doc;
+    const changed = vi.fn();
+    store.subscribe(changed);
+    s().dispatch(renameDocument({ name: 'A' }));
+    s().amend(renameDocument({ name: 'B' }));
+    expect(s().amendInto(1, renameDocument({ name: 'C' }))).toBe(false);
+    s().redo();
+    s().undo();
+    expect(s().revertTo(undefined)).toBe(false);
+    s().beginTransaction('Sketch');
+    s().dispatch(renameDocument({ name: 'In a sketch' }));
+    s().commitTransaction();
+    s().cancelTransaction();
+    expect(s().reopenTransaction()).toBeUndefined();
+    s().replaceDocument({ ...before, name: 'D' });
+    expect(s().doc).toBe(before);
+    expect(s()).toMatchObject({ canUndo: false, canRedo: false, transactionDepth: 0 });
+    expect(changed).not.toHaveBeenCalled();
+  });
+
   it('amends a change into the latest undo step', () => {
     const store = createDocumentStore(sampleDocument());
     const s = () => store.getState();

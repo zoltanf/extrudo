@@ -70,6 +70,11 @@ import {
 import { toolForFeature } from './tools';
 
 export interface TimelineProps {
+  /**
+   * Read-only (ADR-0170): the chips and the marker are shut (no edit, drag,
+   * roll back or menu) and dimmed; the status bar beside them works as ever.
+   */
+  readOnly?: string | undefined;
   store: DocumentStore;
   /** Name of the sketch being edited. The marker can't move meanwhile (it could roll the sketch back). */
   activeSketch?: string;
@@ -192,6 +197,7 @@ export function Timeline({
   macro,
   notifications,
   profilesProgress,
+  readOnly,
 }: TimelineProps) {
   const doc = useStore(store, (s) => s.doc);
   const statuses = useStore(model ?? NO_MODEL, (s) => s.features);
@@ -298,7 +304,8 @@ export function Timeline({
         data-dragging={chipDrag ? 'chip' : markerDrag !== undefined ? 'marker' : undefined}
         data-selected-features={live.join(' ') || undefined}
         data-selected-group={pickedGroup || undefined}
-        className="relative flex min-w-0 items-center gap-1.5 overflow-x-auto px-1 py-1"
+        inert={readOnly !== undefined}
+        className={`relative flex min-w-0 items-center gap-1.5 overflow-x-auto px-1 py-1 ${readOnly ? 'opacity-55' : ''}`}
         onClick={(event) => {
           // A click between chips clears what was picked, and so does Esc on a chip.
           if (event.target === event.currentTarget) selection.getState().clear();
