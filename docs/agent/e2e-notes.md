@@ -3367,6 +3367,24 @@ Moved out of `CLAUDE.md` on 2026-10-12. Read the entries for the specs you write
   `[data-topbar-logo]`, named "Extrudo extrudo"). The narrow check (760 px) keeps the notice
   inside the view, right of the browser and left of the `group` "ViewCube" (the notice's row is
   padded 148 px on both sides).
+- `[data-editing-notice]` is the live region itself (`role="status"`, `aria-live="polite"`); it
+  is there, without the attribute's value, while the page loads the design for editing, and its
+  box fills a frame after it mounts. The take-over button is `aria-disabled`/`aria-busy` while
+  asking (not `disabled`, so focus stays). The pill's hint is `#read-only-hint`
+  (`toHaveAccessibleDescription`). "Writes nothing" is checked with an init script that records
+  every `createWritable`, `removeEntry`, IndexedDB write to `projects`/`files` and rescue-copy
+  write from the page's first script (`writeRecorder`), then a simulated `visibilitychange` to
+  hidden and a `pagehide`: no fixed wait. `writes(page, how, only)` limits a fail/hang to one
+  file name (the linked file `Clip.extrudo`); `reads(page, 'fail')` makes `getFile` reject.
+  `page.close({ runBeforeUnload: true })` runs `pagehide` (the rescue copy); plain `close()`
+  does not. The linked-folder test uses `folderStub` from `helpers.ts` (shared with
+  `linked-folder.spec.ts`) on both pages. **Back/forward cache** (`e2e/two-tabs-bfcache.spec.ts`): Playwright
+  launches Chromium with `--disable-back-forward-cache`; the spec drops it with a top-level
+  `test.use({ launchOptions: { ignoreDefaultArgs } })` (it forces a worker of its own, so it
+  can't sit in a `describe` of another spec; `executablePath` repeated), navigates the editing page to
+  `favicon.svg` and back with `goBack({ waitUntil: 'commit' })` (a page restored from the cache
+  fires no `load`), and proves the cache was used by a `pageshow` `persisted` mark in
+  `sessionStorage`, which survives the reload the app does then.
 
 ### `e2e/user-fonts.spec.ts`
 

@@ -156,17 +156,21 @@ A design is edited in one browser tab at a time. Open it in a second tab (or in 
 installed app's window) and the second shows it **read-only**: the top bar says **Read-only**
 where it usually says **Saved**, and a notice at the top of the 3D view says **Open in another
 tab.** You can still look around, select, measure, take section views and export from it;
-everything that would change the design is greyed out, and nothing is saved from that tab.
+everything that would change the design is greyed out or says why, and nothing is saved from
+that tab.
 
-- **Edit here instead** moves the editing to this tab. The other tab saves your work first,
-  including its last write to a linked file, then turns read-only itself, and this tab opens the
-  design as saved. An open feature dialog in the other tab closes without applying, as when you
-  leave a design; an open sketch keeps what you drew. If the other tab can't save (its top bar
-  says **Couldn't save**) or doesn't answer (a background tab the browser has frozen), it keeps
-  editing and this tab says so.
+- **Edit here instead** moves the editing to this tab. The other tab checks it can save, saves
+  your work (including its last write to a linked file) as it turns read-only, and this tab then
+  opens the design as saved. An open feature dialog in the other tab closes without applying, as
+  when you leave a design; an open sketch keeps what you drew. If the other tab can't save (its
+  top bar says **Couldn't save**) or doesn't answer (a background tab the browser has frozen), it
+  keeps what it has and this tab says so.
 - When the editing tab is closed, the read-only tab says **The other tab was closed.** Click
   **Edit here** to open the design as saved and edit it. It doesn't switch by itself, because
   what it shows may be older than what was saved.
+- Reloading the editing tab, or going to the home screen and back in it, brings it back as the
+  editing tab, even with read-only tabs open. Edits the closing tab had no time to save are kept
+  and are in the design the next editing tab opens.
 
 A read-only tab doesn't follow the editing tab's changes as they happen; reload it to see the
 latest saved state. In browsers without the Web Locks API every tab edits, and the last save
