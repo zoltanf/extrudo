@@ -1,6 +1,6 @@
-import { type FileStore, opfsFiles } from './files';
+import { type FileStore, fencedFiles, opfsFiles } from './files';
 import { type HandleStore, idbHandles } from './handles';
-import { idbFiles, idbIndex, type OpenOptions, openDatabase } from './idb';
+import { fencedIndex, idbFiles, idbIndex, type OpenOptions, openDatabase } from './idb';
 import { createProjectStore, localLock } from './project-store';
 import type { ProjectStore } from './types';
 
@@ -23,6 +23,12 @@ export interface BrowserProjectStore extends ProjectStore {
 export type BrowserProjectStoreOptions = OpenOptions & {
   /** Written into `meta.appVersion` on save. */
   appVersion?: string;
+  /**
+   * Whether the page still writes: once false, no write of files or index
+   * entries starts or lands (`WritesStoppedError`), a file write half-way
+   * included (ADR-0170: a page gone into the back/forward cache).
+   */
+  writes?: () => boolean;
 };
 
 /**
@@ -37,19 +43,21 @@ export async function createBrowserProjectStore(
     onBlocked: options.onBlocked,
     onVersionChange: options.onVersionChange,
   });
+  const writes = options.writes ?? (() => true);
   let files: FileStore = idbFiles(db);
   let backend: BrowserProjectStore['backend'] = 'indexeddb';
   try {
     const root = await navigator.storage.getDirectory();
     if ('createWritable' in FileSystemFileHandle.prototype) {
-      files = opfsFiles(root);
+      files = opfsFiles(root, writes);
       backend = 'opfs';
     }
   } catch {
     // No OPFS (or it's blocked, as in some private windows): keep IndexedDB.
   }
+  files = fencedFiles(files, writes);
   const store = createProjectStore({
-    index: idbIndex(db),
+    index: fencedIndex(idbIndex(db), writes),
     files,
     lock: webLock(),
     appVersion: options.appVersion,

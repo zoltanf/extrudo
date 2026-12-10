@@ -36,6 +36,18 @@ describe('webRescue', () => {
     expect(storage.getItem('extrudo.theme')).toBe('"dark"');
   });
 
+  it('puts and clears nothing once the page stopped writing (ADR-0170)', () => {
+    const storage = fakeStorage();
+    let writes = true;
+    const rescue = webRescue(storage, () => writes);
+    const doc = createDocument({ name: 'Plate' });
+    expect(rescue.put(doc)).toBe(true);
+    writes = false;
+    expect(rescue.put({ ...doc, name: 'Later' })).toBe(false);
+    rescue.clear(doc.id);
+    expect(rescue.list().map((copy) => (copy.raw as { name: string }).name)).toEqual(['Plate']);
+  });
+
   it('reports a copy it could not keep', () => {
     expect(webRescue(fakeStorage(true)).put(createDocument({ name: 'Plate' }))).toBe(false);
     expect(webRescue(undefined).put(createDocument({ name: 'Plate' }))).toBe(false);

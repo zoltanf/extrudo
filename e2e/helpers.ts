@@ -486,7 +486,7 @@ export async function dragOnView(
 /**
  * `showDirectoryPicker` over an OPFS directory, with permission answers.
  *
- * One shim more than the ADR's Slices item says: **an OPFS handle cannot be
+ * One shim more than ADR-0065's Slices item says: **an OPFS handle cannot be
  * read back out of IndexedDB in this Chromium build** (it crashes the
  * renderer, which is what the first CI run showed), so the stub keeps the
  * folder's *name* in the handle store and rebuilds the handle on the way out.
@@ -538,3 +538,36 @@ export const folderStub = `(() => {
     return answer;
   };
 })();`;
+
+/**
+ * Makes the page's next writes to storage fail (`fail`), hang until `release`
+ * (`window.__release`; `window.__hung` says one hangs), or work again; `only`
+ * limits it to files of that name.
+ */
+export async function writes(page: Page, how: 'fail' | 'hang' | 'work' | 'release', only?: string) {
+  await page.evaluate(`(() => {
+    const proto = FileSystemFileHandle.prototype;
+    proto.__createWritable ??= proto.createWritable;
+    const real = proto.__createWritable;
+    const how = ${JSON.stringify(how)};
+    const only = ${JSON.stringify(only ?? null)};
+    const mine = (handle) => only === null || handle.name === only;
+    if (how === 'fail') {
+      proto.createWritable = function (...args) {
+        if (!mine(this)) return real.apply(this, args);
+        return Promise.reject(new DOMException('No space left.', 'QuotaExceededError'));
+      };
+    } else if (how === 'hang') {
+      proto.createWritable = function (...args) {
+        if (!mine(this)) return real.apply(this, args);
+        window.__hung = true;
+        return new Promise((resolve) => {
+          window.__release = () => resolve(real.apply(this, args));
+        });
+      };
+    } else {
+      proto.createWritable = real;
+      if (how === 'release') window.__release();
+    }
+  })()`);
+}

@@ -1,5 +1,5 @@
 import { type BrowserContext, expect, type Page, test } from '@playwright/test';
-import { fileAction, folderStub, openProject, saveStatus } from './helpers';
+import { fileAction, folderStub, openProject, saveStatus, writes } from './helpers';
 
 // One editing tab per design (ADR-0170). Two pages of one browser context share
 // its Web Locks and BroadcastChannels, as two tabs of one browser do: the first
@@ -97,38 +97,6 @@ const rescueCopies = (page: Page) =>
   page.evaluate(
     "Object.keys(localStorage).filter((key) => key.startsWith('extrudo.rescue.'))",
   ) as Promise<string[]>;
-
-/**
- * Makes the page's next writes to storage fail (`fail`), hang until `release`,
- * or work again; `only` limits it to files of that name.
- */
-async function writes(page: Page, how: 'fail' | 'hang' | 'work' | 'release', only?: string) {
-  await page.evaluate(`(() => {
-    const proto = FileSystemFileHandle.prototype;
-    proto.__createWritable ??= proto.createWritable;
-    const real = proto.__createWritable;
-    const how = ${JSON.stringify(how)};
-    const only = ${JSON.stringify(only ?? null)};
-    const mine = (handle) => only === null || handle.name === only;
-    if (how === 'fail') {
-      proto.createWritable = function (...args) {
-        if (!mine(this)) return real.apply(this, args);
-        return Promise.reject(new DOMException('No space left.', 'QuotaExceededError'));
-      };
-    } else if (how === 'hang') {
-      proto.createWritable = function (...args) {
-        if (!mine(this)) return real.apply(this, args);
-        window.__hung = true;
-        return new Promise((resolve) => {
-          window.__release = () => resolve(real.apply(this, args));
-        });
-      };
-    } else {
-      proto.createWritable = real;
-      if (how === 'release') window.__release();
-    }
-  })()`);
-}
 
 /** Makes the page's reads of stored files fail (`fail`) or work again. */
 async function reads(page: Page, how: 'fail' | 'work') {

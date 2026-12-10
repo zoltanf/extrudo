@@ -46,6 +46,7 @@ import {
 import { EditingNotice, takeNoticeFocus } from './EditingNotice';
 import { ALWAYS_EDITING, type EditingSeat, TAKE_OVER_REFUSED } from './editingTab';
 import { storeThenHandOver } from './handOver';
+import { beforeLeaving, pageWrites } from './leaving';
 import { settledForOpen } from './linkedClosing';
 import { READ_ONLY_TEXT, readOnlyAutosaver, readOnlyPlatform } from './readOnly';
 import { useLinkedFolder } from './useLinkedFolder';
@@ -428,6 +429,8 @@ function useAutosave(
       if (s.status === 'saved') platform.rescue.clear(store.getState().doc.id);
     });
     const flush = () => {
+      // A page that let go on its way into the back/forward cache put its copy then, and writes nothing more.
+      if (!pageWrites()) return;
       rescue();
       void autosaver.flush();
     };
@@ -436,12 +439,14 @@ function useAutosave(
     };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', flush);
+    const stopRescue = beforeLeaving(rescue);
     return () => {
       for (const type of ['pointerdown', 'pointerup', 'pointercancel'] as const) {
         window.removeEventListener(type, onPointer, true);
       }
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pagehide', flush);
+      stopRescue();
       rescue();
       closeAutosaver(autosaver);
     };

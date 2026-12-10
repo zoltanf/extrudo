@@ -27,6 +27,14 @@
  */
 import type { ProjectId } from '@extrudo/storage';
 import { createStore, type StoreApi } from 'zustand/vanilla';
+import { watchLeaving } from './leaving';
+
+declare global {
+  interface Window {
+    /** e2e: how long a take-over waits for its answer, if shorter than `TAKE_OVER_ANSWER_MS`. */
+    __extrudoTakeOverMs?: number;
+  }
+}
 
 /** What of the Web Locks API the editing tab uses: `navigator.locks`, or a fake in tests. */
 export interface TabLocks {
@@ -760,16 +768,11 @@ export function webEditingTabs(
     },
     channel: broadcastChannel(),
     tails,
+    // A test hook, like `__extrudoLongFeatureMs`: it may only shorten the wait.
+    answerMs: Math.min(TAKE_OVER_ANSWER_MS, window.__extrudoTakeOverMs ?? TAKE_OVER_ANSWER_MS),
   });
-  // The back/forward cache keeps a page's locks, and tabs already waiting for
-  // one never get it while the page sits there (only a request made after it
-  // went in evicts it): so a page going in lets go, and reloads coming back.
-  let left = false;
-  window.addEventListener('pagehide', (event) => {
-    if (event.persisted) left = tabs.leave() || left;
-  });
-  window.addEventListener('pageshow', (event) => {
-    if (event.persisted && left) location.reload();
-  });
+  // The back/forward cache keeps a page's locks: a page going in lets go,
+  // rescue copies first, and reloads whenever it comes back (`leaving.ts`).
+  watchLeaving((first) => tabs.leave(first));
   return tabs;
 }

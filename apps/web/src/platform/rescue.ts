@@ -10,6 +10,7 @@
  */
 import { type ExtrudoDocument, loadDocument } from '@extrudo/core';
 import type { ProjectId, ProjectStore } from '@extrudo/storage';
+import { pageWrites } from '../project/leaving';
 
 export interface RescueStore {
   /** Keeps a copy of the document before returning. False if it couldn't (quota). */
@@ -21,10 +22,18 @@ export interface RescueStore {
 
 const PREFIX = 'extrudo.rescue.';
 
-/** Rescue copies in localStorage. Storage errors are reported by `put` or ignored. */
-export function webRescue(storage: Storage | undefined = globalThis.localStorage): RescueStore {
+/**
+ * Rescue copies in localStorage. Storage errors are reported by `put` or
+ * ignored. Once `writes()` says false (the page let go on its way into the
+ * back/forward cache, ADR-0170) it puts and clears nothing.
+ */
+export function webRescue(
+  storage: Storage | undefined = globalThis.localStorage,
+  writes: () => boolean = pageWrites,
+): RescueStore {
   return {
     put(doc) {
+      if (!writes()) return false;
       try {
         storage?.setItem(PREFIX + doc.id, JSON.stringify(doc));
         return !!storage;
@@ -33,6 +42,7 @@ export function webRescue(storage: Storage | undefined = globalThis.localStorage
       }
     },
     clear(id) {
+      if (!writes()) return;
       try {
         storage?.removeItem(PREFIX + id);
       } catch {

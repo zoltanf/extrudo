@@ -3,7 +3,7 @@
  * store for the values the app keeps as browser handles. One database,
  * `extrudo`, with three object stores.
  */
-import type { FileStore } from './files';
+import { type FileStore, WritesStoppedError } from './files';
 import type { ProjectId, ProjectSummary } from './types';
 
 /** The list of projects, kept apart from their (larger) documents. */
@@ -12,6 +12,22 @@ export interface ProjectIndex {
   get(id: ProjectId): Promise<ProjectSummary | undefined>;
   put(summary: ProjectSummary): Promise<void>;
   delete(id: ProjectId): Promise<void>;
+}
+
+/** `index` that puts and deletes nothing once `writes()` says false (`WritesStoppedError`). */
+export function fencedIndex(index: ProjectIndex, writes: () => boolean): ProjectIndex {
+  return {
+    all: () => index.all(),
+    get: (id) => index.get(id),
+    async put(summary) {
+      if (!writes()) throw new WritesStoppedError();
+      return index.put(summary);
+    },
+    async delete(id) {
+      if (!writes()) throw new WritesStoppedError();
+      return index.delete(id);
+    },
+  };
 }
 
 /** An in-memory index, for tests and Node. */

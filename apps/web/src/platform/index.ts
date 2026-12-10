@@ -17,6 +17,7 @@ import {
 import { appNotifications } from '../design-system/notifications';
 import { allStored, saveEverything } from '../project/autosave';
 import { type EditingTabs, webEditingTabs } from '../project/editingTab';
+import { pageWrites } from '../project/leaving';
 import { linkedEnded } from '../project/linkedClosing';
 import { DOCS_URL, REPO_URL } from '../shell/docsLinks';
 import type { MenuModel } from '../shell/menuModel';
@@ -240,6 +241,8 @@ export async function webPlatform(): Promise<Platform> {
   let waiting: number | undefined;
   const opened = await createBrowserProjectStore({
     appVersion: APP_VERSION,
+    // Nothing more lands once the page let go on its way into the back/forward cache (ADR-0170).
+    writes: pageWrites,
     onBlocked: () => {
       waiting = showBlocked(push);
     },
