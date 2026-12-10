@@ -1,6 +1,6 @@
 import type { ProjectId } from '@extrudo/storage';
-import { describe, expect, it } from 'vitest';
-import { ALWAYS_EDITING, createEditingTabs, type EditingTabs } from './editingTab';
+import { describe, expect, it, vi } from 'vitest';
+import { ALWAYS_EDITING, createEditingTabs, type EditingTabs, webEditingTabs } from './editingTab';
 import { fakeChannelHub, fakeLockManager } from './editingTabTesting';
 
 const ID = 'p1' as ProjectId;
@@ -240,6 +240,15 @@ describe('editing tab (ADR-0170)', () => {
     tail.end();
     expect(await asked).toBe('granted');
     expect(again.getState().role).toBe('elsewhere');
+  });
+
+  it('has no editing tabs where the browser has no Web Locks: every page edits, as before', () => {
+    vi.stubGlobal('navigator', { ...globalThis.navigator, locks: undefined });
+    try {
+      expect(webEditingTabs(async () => {})).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('lets every page edit where there are no Web Locks', async () => {

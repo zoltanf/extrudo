@@ -136,6 +136,19 @@ test('a second tab opens the design read-only: it changes and writes nothing, bu
   await expect(two.getByRole('region', { name: 'Measure', exact: true })).toBeVisible();
   await two.keyboard.press('Escape');
 
+  // In a narrow window the notice wraps and stays inside the 3D view, clear of the browser.
+  await two.setViewportSize({ width: 760, height: 900 });
+  await expect(async () => {
+    const box = await notice(two).boundingBox();
+    const view = await two.getByRole('region', { name: 'Viewport' }).boundingBox();
+    const browser = await two.getByRole('complementary', { name: 'Browser' }).boundingBox();
+    if (!box || !view || !browser) throw new Error('not laid out');
+    expect(box.x).toBeGreaterThanOrEqual(Math.max(view.x, browser.x + browser.width));
+    expect(box.x + box.width).toBeLessThanOrEqual(view.x + view.width);
+    expect(box.height).toBeGreaterThan(40);
+  }).toPass();
+  await two.setViewportSize({ width: 1440, height: 900 });
+
   // Nothing of the design was written by the read-only tab.
   await two.waitForTimeout(1500);
   expect(await stored(page, id)).toEqual(before);

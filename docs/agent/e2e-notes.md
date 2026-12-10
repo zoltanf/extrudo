@@ -3347,6 +3347,24 @@ Moved out of `CLAUDE.md` on 2026-10-12. Read the entries for the specs you write
 - See `e2e/onboarding.spec.ts`: the tour steps in `tutorial.spec.ts` and
   `onboarding.spec.ts` share the same notes.
 
+
+### `e2e/two-tabs.spec.ts`
+
+- **One editing tab per design** (ADR-0170). Two pages of one context are two tabs: they share
+  Web Locks and `BroadcastChannel`s. `context.newPage()` + `goto(url)` opens the second tab; wait
+  for the viewport's `data-ready`. Hooks: `[data-read-only-pill]` (the app bar's pill; its text
+  carries the `Save status` role/name, "Read-only"), `[data-editing-notice]` with value
+  `elsewhere` (A) or `closed` (B), `role="status"`; the read-only title is a plain span with
+  `title=<name>` under `[data-title-group]` (no rename button). The chips' `<ol>` ("Features") is
+  `inert`. Ribbon tiles carry `aria-disabled="true"` inside the `group` named after the ribbon
+  group. Stored state is read from IndexedDB `extrudo` › `projects` with a string `evaluate`
+  (the e2e tsconfig has no DOM lib: in-page code goes in strings). Failing or hanging writes:
+  patch `FileSystemFileHandle.prototype.createWritable` in the page (`writes(page, …)`);
+  "Couldn't save" retries on a click. **Trap:** `Page.setWebLifecycleState` "frozen" on one
+  page froze its sibling page too (same renderer process), so "does not answer" is tested with a
+  write that hangs past `TAKE_OVER_ANSWER_MS` instead. The same-tab test records any read-only
+  flash with a `MutationObserver` and navigates by `location.hash` (the logo is
+  `[data-topbar-logo]`, named "Extrudo extrudo").
 ### `e2e/user-fonts.spec.ts`
 
 - **User fonts e2e** (`e2e/user-fonts.spec.ts`, P4-03b): both Font selects
