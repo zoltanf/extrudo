@@ -397,7 +397,9 @@ tools only work on some of them. Notes further down that name a machine apply to
   fixture. Locally `pnpm check` still runs everything in one go.
 - **`node scripts/measure-startup.mjs`** prints the size table and times a
   first visit, a repeat visit and an offline visit under CDP throttling
-  (`--mbit`, `--no-browser`); it uses `PLAYWRIGHT_CHROMIUM_PATH` for a
+  (`--mbit`, `--no-browser`), five rounds (`--runs`) with the median and
+  range of each, read on the page's own clock (ADR-0100's amendment of
+  2026-12-11: earlier figures included the script's own work); it uses `PLAYWRIGHT_CHROMIUM_PATH` for a
   system Chromium (on the Ubuntu machine `/usr/bin/google-chrome`). The
   ADR-0037 numbers were measured on the Ubuntu machine. On Node 24.22.3 its
   `process.exit` deadlocked in about 1 of 70 CI runs (a V8 background compile

@@ -4044,7 +4044,7 @@ store's `longTaskCount`/`noteLongTask`/`resetLongTasks`, `formatLongTasks` in
 `viewport/renderMeter.ts` shown by `RenderRate` (`shell/Timeline.tsx`,
 `· n long`), started and reset in `project/ProjectPage.tsx`.
 `scripts/measure-startup.mjs` opens the folded template gallery and writes
-`--json`; the release checklist runs it (step 3). Files also:
+`--json`; the release checklist runs it (step 4). Files also:
 `e2e/timings.json`, `docs/release-checklist.md`.
 **Rules:** the budgets live in `e2e/perf.spec.ts` and are widened only with a
 measurement in the commit message, and they bind the app's own main-thread
@@ -4070,7 +4070,16 @@ times), and `scripts/measure-startup.mjs --budget` fails when app JS (every
 chunk, lazy ones too) passes 2.25 MB (2 MB until 2026-11-14) or the precache 10 MB brotli, run by CI's Docker job
 after its build. **Rules:** a new benchmark document needs a `BUDGET_MS`
 entry (the helper throws without one); both sets of budgets are widened only
-with a measurement in the commit message.
+with a measurement in the commit message. Amendment 2026-12-11:
+`measure-startup.mjs` compresses every file before a browser starts, reads
+both times on the page's clock (an init script's marks, not the time
+Playwright's `waitFor` returns at) and reports the median and range of
+`--runs` rounds (default 5), each in its own browser. **Rules:** startup
+times from before that day (ADR-0100's first baseline, ADR-0037, ADR-0052,
+ADR-0102 §8) included the script's own work and are not compared with later
+ones: compare with the amendment's baseline; `--json`'s `visits` keep
+`label`, `homeMs` and `kernelMs`; the script's server never compresses
+during a visit.
 
 ADR-0102 (P6-14, the owner, 2026-10-23) took **UI-thread work off the
 interaction paths**, measured with ADR-0100's `e2e/perf.spec.ts`. §1: the

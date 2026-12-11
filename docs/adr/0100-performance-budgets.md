@@ -86,7 +86,9 @@ re-read at every release.
    `docs/release-checklist.md` gets a step that runs it and compares with the
    numbers below (a step, not a gate: the numbers vary with the machine).
 
-**Baseline recorded** (laptop, Ryzen 7 4700U, Node 26, v0.8.3, 50 Mbit):
+**Baseline recorded** (the startup times here include the measuring script's
+own work and are replaced as the comparison baseline by the amendment of
+2026-12-11, at the end) (laptop, Ryzen 7 4700U, Node 26, v0.8.3, 50 Mbit):
 precache 8.24 MB brotli (OCCT 4.67, app JS 1.48); home screen 0.40–0.48 s on
 a first visit, 0.22–0.23 s on a repeat; kernel ready 1.9–2.2 s after opening
 the Wall bracket on a first visit, 1.2 s on a repeat. In the browser, headed
@@ -225,3 +227,70 @@ Insert Design (ADR-0140) took app JS from 1,997,893 to 2,001,945 bytes
 brotli (main at 9631a707 and the PR, measured on the laptop with
 `--no-browser`), past the 2 MB ceiling. The owner raised it to 2.25 MB
 (about 12% headroom); the precache budget stays 10 MB (9.01 MB).
+
+## Amendment of 2026-12-11: the startup measurement times the app, not the script
+
+Before v0.11.0 the script reported the first visit's "kernel ready after
+opening" at 2.7–3.1 s against the 1.9–2.55 s recorded earlier. Builds of
+v0.10.0 and of the release, timed alternately, were equal: the app had not
+slowed down. Two things in `scripts/measure-startup.mjs` were in every figure
+it had given:
+
+- **Its HTTP server compressed each file on first request** (brotli quality
+  5, synchronously, about 0.85 s for the whole precache and 0.55 s of that
+  for the OCCT WASM). On a first visit the service worker's precache asks for
+  every file, so the page's own requests waited behind that compression on
+  Node's one thread: 0.4–0.7 s on the cold first visit on the laptop, growing
+  with the precache.
+- **It read the clock in Node after Playwright's `waitFor` returned.**
+  `waitFor` polls, at intervals that grow to 500 ms, and the click has its
+  own checks first. On the same visits the page's clock and the script's
+  gave 1.94–2.13 s and 2.26–2.60 s for the first visit's kernel time (the
+  two modes of earlier runs, about 2.2 and 2.5 s, are that polling), and
+  0.58–0.75 s and 1.20–1.36 s for a repeat visit's; the home screen's time
+  read 0.04–0.10 s late.
+
+The script now:
+
+1. compresses every file while it reads it for the size table, before a
+   browser starts (not with `--no-browser`), and its server only sends what
+   it holds;
+2. takes both times **on the page's clock**: an init script notes when the
+   "New design" button appears (the home screen's time, from the start of
+   the navigation), each click, and when `[data-model-status="ready"]` first
+   appears; the kernel's time is from the last click before ready to ready.
+   Playwright's locators still drive the visit, and the script stops with an
+   error when the page's marks are missing or out of order;
+3. takes the three visits **`--runs` times (default 5), each round in a
+   browser of its own**, and prints each time's median and range. `--json`'s
+   visits keep `label`, `homeMs` and `kernelMs` (now the medians) and gain
+   `runs`, `homeMinMs`, `homeMaxMs`, `kernelMinMs`, `kernelMaxMs` and
+   `samples`.
+
+**Figures from before this change are not comparable with later ones**: the
+baseline above, and the script's times quoted in ADR-0037, ADR-0052,
+ADR-0102 §8 and `docs/02-architecture.md`. The repeat visit's "1.1–1.2 s" was about 0.6 s of app and
+0.6 s of polling.
+
+**Baseline to compare releases with** (laptop, Ryzen 7 4700U, Node 26, main
+at `10b5eb8e`, between v0.10.0 and v0.11.0, 50 Mbit, three runs of five
+rounds; the medians of the three runs, then the range of the fifteen
+rounds):
+
+| | home screen | kernel ready after opening |
+|---|---|---|
+| first visit | 0.45–0.47 s (0.43–0.48) | 1.95–1.97 s (1.92–2.07) |
+| repeat visit (service worker) | 0.23 s (0.22–0.25) | 0.59–0.60 s (0.58–0.64) |
+| repeat visit, offline | 0.23–0.24 s (0.22–0.25) | 0.58–0.60 s (0.57–0.65) |
+
+Sizes of that build: precache 9.27 MB brotli (OCCT 4.84, app JS 2.24).
+With `--home-wait 3000` the first visit's kernel time is 0.64 s (three
+rounds, at 20 Mbit): the prewarm of ADR-0102 §8 brings it to a repeat
+visit's.
+
+Rejected: a worker thread or a second process for the server (with the files
+compressed ahead it only copies buffers); one browser with a new context per
+round (every visit taken before was a just-started browser's, and a browser
+per round keeps each round like that); more rounds instead of the
+page's clock (the polling's two modes are 0.3 s apart, so a median still
+lands on either).
