@@ -1,6 +1,6 @@
 {
   "name": "@extrudo/sheets",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "private": true,
   "description": "Drawing sheets laid out as display lists (border, title block, text, views) and written as PDF and SVG. No DOM; runs in Node.",
   "license": "GPL-3.0-or-later",

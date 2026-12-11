@@ -1,1 +1,0 @@
-- 2026-12-09 · **Linked files**: a linked design no longer says "changed on disk" for a file nobody else changed, when it opens or at the first save after it was closed and opened again quickly, and opening it again while a Load from disk still runs no longer writes the older design over the loaded file. Such an open waits up to 10 s for the file's last write.

@@ -1,1 +1,0 @@
-- 2026-12-09 · **Save As… (desktop)**: when a write to the design's linked file was still pending, Save As… no longer writes the new file a second time right after saving it, and a change saved while Save As… was finishing now reaches the new file.

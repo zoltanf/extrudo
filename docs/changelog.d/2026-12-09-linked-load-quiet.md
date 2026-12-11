@@ -1,1 +1,0 @@
-- 2026-12-09 · **Linked files: Load from disk**: Load from disk now also takes the file's name, and it no longer writes the file straight back unless this design still differs from the file, so two computers sharing one file through a synced folder stop answering each Load from disk with another "changed on disk" (edits made on both computers are still reported as a change).
