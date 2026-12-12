@@ -185,8 +185,8 @@ slower evaluator or a heavier bundle fails before review:
   about 22 s), so the budgets leave CI about twice its time. `BENCH=1` prints
   each recompute's time.
 - **Download-size budgets** (`scripts/measure-startup.mjs --budget`): the
-  brotli size of the app's JS under 2 MB (2.25 MB since 2026-11-14, see
-  below) and of the whole precache under 10 MB (2026-10-25: 1.60 MB and
+  brotli size of the app's JS under 2 MB (2.25 MB since 2026-11-14, 2.5 MB
+  since 2026-12-12, see below) and of the whole precache under 10 MB (2026-10-25: 1.60 MB and
   8.46 MB). "App JS" is every app chunk, lazy ones included, so splitting
   code off doesn't lower it. CI's
   Docker job runs `--no-browser --budget` right after its app build; the
@@ -294,3 +294,12 @@ round (every visit taken before was a just-started browser's, and a browser
 per round keeps each round like that); more rounds instead of the
 page's clock (the polling's two modes are 0.3 s apart, so a median still
 lands on either).
+
+## Amendment of 2026-12-12: app JS budget 2.5 MB
+
+The v0.11.0 release commit builds the release's changelog section (93
+lines) into the What's new chunk (ADR-0133), about 8 kB brotli. That took app
+JS from about 2,242,700 bytes on main to 2,250,754 (measured on the laptop
+with `--no-browser`), 754 past the 2.25 MB ceiling. v0.10.0 was 1.71 MB. The
+owner raised the ceiling to 2.5 MB (about 11% headroom); the precache budget
+stays 10 MB (9.28 MB).
