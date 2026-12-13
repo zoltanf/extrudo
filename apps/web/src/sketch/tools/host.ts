@@ -351,7 +351,8 @@ export interface ToolHost {
   /**
    * Solves sketch `feature` (its stored content, or `data`) with the document's dimension
    * values and stores nothing: the agent tools' `solveSketch` (ADR-0171 slice 3). Undefined
-   * while the solver isn't in.
+   * while the solver isn't in, and while a sketch is open for editing: the solver is shared
+   * with it, and a solve would end the person's drag and swap its systems.
    */
   solveSketch(feature: FeatureId, data?: SketchData): AgentSketchSolve | undefined;
   /** Opens a dimension of the open sketch for editing in place, or closes the editor. */
@@ -1947,7 +1948,9 @@ export function createToolHost(options: ToolHostOptions): ToolHost {
       });
     },
     solveSketch(feature, data) {
-      return solver ? solveSketchWith(solver, store.getState().doc, feature, data) : undefined;
+      // Never on the shared solver while a sketch is open: `solve` ends a drag.
+      if (!solver || session.getState().mode === 'sketch') return undefined;
+      return solveSketchWith(solver, store.getState().doc, feature, data);
     },
     dispose() {
       disposed = true;

@@ -1537,6 +1537,13 @@ describe('edit_sketch and freedom (ADR-0171 slice 3)', () => {
       ids = { lines: r.edges.map((e) => e.id), circle: c.id, spline: s.id, width: width.id };
     });
     const { host, store, applied } = fakeHost(d.toJSON(), 'p1');
+    // A solver that keeps every move (set never stores unsolved moves).
+    host.solveSketch = () => ({
+      ok: true,
+      points: {},
+      radii: {},
+      status: { dof: 0, entities: {}, over: [] },
+    });
     const call = (args: Record<string, unknown>) =>
       runTool('edit_sketch', { id: sketch.id, ...args }, context(host));
     const data = () =>
@@ -1681,7 +1688,17 @@ describe('edit_sketch and freedom (ADR-0171 slice 3)', () => {
     expect(f.data().entities[bottom.end as never]).toMatchObject({ x: 45, y: 1 });
   });
 
-  it('moves joined points along with a curve and keeps its ids (no solver)', async () => {
+  it('refuses set while the solver is not in', async () => {
+    const f = drawn();
+    f.host.solveSketch = () => undefined;
+    await refuses(
+      f,
+      { set: [{ curve: f.ids.lines[0], to: [45, 0] }] },
+      "The sketch solver isn't ready: try again.",
+    );
+  });
+
+  it('moves joined points along with a curve and keeps its ids', async () => {
     const f = drawn();
     const [bottom, right] = f.ids.lines.map(
       (id) => f.data().entities[id as never] as { start: string; end: string },
@@ -1735,6 +1752,7 @@ describe('edit_sketch and freedom (ADR-0171 slice 3)', () => {
 
   it('answers freedom from the host solve, and leaves it out without a solver', async () => {
     const f = drawn();
+    f.host.solveSketch = () => undefined;
     expect(
       jsonOf(await runTool('get_feature', { id: f.sketch }, context(f.host))),
     ).not.toHaveProperty('freedom');

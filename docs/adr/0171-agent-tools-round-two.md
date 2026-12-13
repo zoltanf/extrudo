@@ -153,7 +153,9 @@ changed and it didn't follow.
      solves the moved sketch with the host's `solveSketch` and stores the result with one
      `setSketchGeometry`. A point held by a `fix` constraint or by a projection doesn't move,
      nor does anything joined to it. Moves that don't solve while the stored sketch does are
-     refused; a sketch that didn't solve before takes them as given.
+     refused; a sketch that didn't solve before takes them as given. Moves are never stored
+     unsolved: while the solver isn't in, `set` is refused ("The sketch solver isn't ready: try
+     again.").
    - `dimensions`: `{ id, expression }` gives an existing dimension a new expression (core's
      `updateSketchDimension`): the way to change a size that was drawn with a plain value in a
      dimension (`'40 mm'`), which no user parameter reaches.
@@ -176,7 +178,10 @@ changed and it didn't follow.
    The host gets `solveSketch(feature, data?)` (replacing a `sketchFreedom(feature)` planned
    here), which solves the stored sketch, or a changed copy of it, with the shell's solver and
    changes nothing: `freedom` reads its `status`, and `set` (point 1) needs the solve of a copy
-   because the settle rule doesn't solve a geometry-only move.
+   because the settle rule doesn't solve a geometry-only move. It never runs on the shell's
+   solver while the person has a sketch open (that solver is the open sketch's, and a solve ends
+   a drag): it answers nothing then, so `get_feature` leaves `freedom` out while the person is
+   sketching (the change tools are refused then anyway).
 5. **Plain numbers stay undimensioned** (slice 1, point 8): `freedom` is how the agent sees it,
    and redrawing the shape with expressions (`remove` and `add`) is the fix. So that an arc can
    reach `dof: 0` its shape takes an optional `radius` expression, kept as a radius dimension.

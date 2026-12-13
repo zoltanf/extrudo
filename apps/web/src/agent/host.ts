@@ -93,7 +93,8 @@ export interface AgentHost {
   ready(): Promise<void>;
   /**
    * Solves `data` (default: the stored sketch) with the document's dimension values and
-   * changes nothing. Undefined while the solver isn't in (ADR-0171 slice 3).
+   * changes nothing. Undefined while the solver isn't in, and while the person has a sketch
+   * open for editing (the shell's solver is that sketch's) (ADR-0171 slice 3).
    */
   solveSketch(feature: FeatureId, data?: SketchData): AgentSketchSolve | undefined;
   /** The bodies at the marker with their measures (the kernel's, as Print Info's). */

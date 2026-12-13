@@ -89,6 +89,16 @@ describe('the shipped skill (ADR-0087 §7)', () => {
             return id;
           }),
       );
+      // No solver here: one that keeps every move, so edit_sketch's set runs (it never
+      // stores unsolved moves).
+      if (host) {
+        host.solveSketch = () => ({
+          ok: true,
+          points: {},
+          radii: {},
+          status: { dof: 0, entities: {}, over: [] },
+        });
+      }
       const reply = await runTool(call.tool, args, ctx);
       expect(reply.result.isError, `${call.tool}: ${textOf(reply)}`).toBeUndefined();
     }

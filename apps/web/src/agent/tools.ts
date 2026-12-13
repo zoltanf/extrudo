@@ -1255,9 +1255,11 @@ function setSketchCurves(
   }
   const moved = { ...data, entities } as SketchData;
   const solved = host.solveSketch(feature, moved);
-  const solution = { points: solved?.points ?? {}, radii: solved?.radii ?? {} };
+  // Moves are never stored unsolved.
+  if (!solved) throw new CommandError("The sketch solver isn't ready: try again.");
+  const solution = { points: solved.points, radii: solved.radii };
   // A solve that fails, or keeps its equations by shrinking a curve to nothing, takes none.
-  const fails = solved && (!solved.ok || collapses(moved, solution));
+  const fails = !solved.ok || collapses(moved, solution);
   if (fails && host.solveSketch(feature)?.ok) {
     throw new CommandError(
       `${name} can't take those moves: its constraints and dimensions don't solve with them.`,
