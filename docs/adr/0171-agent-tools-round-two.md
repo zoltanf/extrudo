@@ -1,0 +1,100 @@
+# ADR-0171: Agent tools, round two (parameters, timeline, answers that say more)
+
+- **Status:** Accepted, 2026-12-13
+- **Builds on:** ADR-0087 (the desktop MCP server, its tools and skill) and its amendments,
+  ADR-0086 (parameter groups), ADR-0142 (model parameter names), ADR-0065 (timeline groups).
+- **No schema or file-format change.** Every new tool runs commands core already has.
+
+## Context
+
+An agent rebuilt a two-part housing (about 30 features, 35 parameters) through the MCP tools and
+reported what stopped it and what misled it. Four things had no tool at all: deleting or renaming
+a parameter, editing a sketch after it was made, putting a feature anywhere but the end of the
+timeline, and measuring. Several answers hid what the agent needed: `check_interference` answered
+`[]` for one visible body, nothing said the person had changed the design between two calls, a
+sketch's curves came without their endpoints, and a screenshot asked for too early failed instead
+of waiting.
+
+The work is cut in slices. This ADR decides slice 1 (below). Measuring and the edge names in
+fillet and chamfer messages (slice 2) and sketch editing (slice 3) are added here as amendments
+when they land. Comparing against a reference mesh is deferred.
+
+## Decision (slice 1)
+
+All of it lives in `apps/web/src/agent/` and keeps ADR-0087's rules: every change is one undo
+transaction `Agent: <what>` through `change`, parameter writes go through the shell's `apply`, a
+refusal changes nothing.
+
+1. **Parameters.**
+   - `remove_parameter { name }` runs core's `removeParameter`. Its refusal already names the
+     users ("`wall` is used by `inner`, Extrude 2. Change those first."). A name that is no user
+     parameter is refused ("There is no parameter …"); a model parameter (`d3`) belongs to its
+     dimension and is not removed this way.
+   - `rename_parameter { name, newName }`: a user parameter goes through `updateParameter`
+     (which rewrites every expression that uses it), any other name through
+     `renameModelParameter` (ADR-0142), whose refusal is the answer when nothing has that name.
+   - `set_parameter` also takes `comment` and `group` (ADR-0086; an empty string clears either).
+     `expression` is required only when the parameter is new. `get_design` lists `group`.
+   - `set_parameters { parameters: [{ name, expression?, comment?, group? }] }` sets or creates
+     many in **one undo step and one recompute**: new parameters first, then the changes, so an
+     expression may use a parameter made in the same call. One bad entry refuses the whole call
+     with its path (`parameters.3.expression: …`).
+2. **Timeline.**
+   - `add_feature` and `add_sketch` take `after` or `before` (a feature id, at most one of the
+     two): the new feature (all of them, in order, when the API makes several) goes there instead
+     of at the marker. A position before a feature the new one refers to is refused
+     (`checkNewReferences`). References are still checked against the model at the marker, so a
+     body that does not exist yet at that position shows as the feature's problem in `problems`,
+     not as a refusal.
+   - `move_feature { id, after | before }` runs core's `moveFeature`; `moveProblem`'s sentence
+     is the refusal (a feature can't come before one it builds on).
+   - `move_marker { after | before }` runs `moveTimelineMarker` and answers the marker's index
+     and the ids rolled back. No keywords: the end is `after` the last feature, the start
+     `before` the first.
+   - Exactly one of `after`/`before` where a tool needs a position, checked in the tool (the
+     input schema stays a plain object).
+3. **`check_interference` says what it checked.** The answer becomes
+   `{ checked: [ids], hidden?: [ids], interferences: [...] }` (`hidden`: the bodies left out
+   because they are hidden, only when `bodies` was not given). **Fewer than two bodies to check
+   is an error** that names them and the hidden ones, never `[]`.
+4. **A revision, and a note when the design changed in the app.** `agent/revision.ts` keeps, per
+   document store, a counter that goes up with every change of the document and the document as
+   it was when the last tool call ended. `get_design` and every change answer carry `revision`.
+   When the document is not the one the last call left, `runTool` appends a second text block to
+   that call's answer, whatever the tool: the revisions, the features added, removed and changed
+   (id and name), the parameters added, removed and changed (names), the marker when it moved,
+   and the other top-level document keys that changed. Structural sharing makes this a
+   comparison by identity. The counter is the app's, not an MCP session's: with two agents
+   connected, one sees the other's changes the same way.
+5. **`export` takes `bodies`** (references, as `screenshot`'s): exactly those bodies, hidden ones
+   included. The answer names the bodies written. **There is no `path` input**: ADR-0087's rule
+   stands, the renderer never names a path and files go only to `agent-exports`.
+6. **`screenshot` waits for the view.** While the snapshot is null because the view isn't drawn,
+   it tries again every 200 ms for up to 5 s before it answers the error. Bodies asked for that
+   are all hidden are refused at once, as before.
+7. **A sketch's curves come with their geometry.** `get_feature`'s `curves` and a new `curves` in
+   `add_sketch`'s answer give, in sketch mm, `from` and `to` (lines, arcs, anything with two
+   ends), `center` and `radius` (circles, arcs), and in `add_sketch`'s answer the index of the
+   input `shape` that drew each.
+8. **Plain numbers in `add_sketch` stay undimensioned** (ADR-0087's amendment of 2026-10-22).
+   What the answer says about a sketch's remaining freedom is decided with sketch editing
+   (slice 3).
+
+## Rejected
+
+- **A `path` for `export`.** Any connected agent could write files anywhere the app can.
+- **`revision` inside every answer's JSON.** Several answers are arrays (`get_bodies`); changing
+  every shape for a number the agent needs only when it changed costs more than the note.
+- **A per-session "last seen" document.** The renderer doesn't know MCP sessions (main does), and
+  one agent at a time is the case that matters.
+- **Position keywords (`'start'`, `'end'`) or indices** for the timeline tools. An id with
+  `after`/`before` says the same and can't go stale by one.
+- **One `parameter` tool with a `mode`.** Separate tools read better in a tool list and keep each
+  input schema plain.
+
+## Consequences
+
+- `check_interference`'s answer changes shape (an object, not an array): the skill and its
+  examples change with it.
+- Five new tools: `remove_parameter`, `rename_parameter`, `set_parameters`, `move_feature`,
+  `move_marker`. `references/tools.md` and `SKILL.md` follow.
