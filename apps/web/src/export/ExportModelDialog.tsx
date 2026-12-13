@@ -474,7 +474,13 @@ export function ExportModelForm({
 
       <div className="flex justify-end gap-2">
         <Button onClick={onClose}>Cancel</Button>
-        <Button type="submit" variant={slicerFirst ? 'secondary' : 'primary'} disabled={!canExport}>
+        {/* The primary button submits (Enter); the other one acts only on its own click. */}
+        <Button
+          type={slicerFirst ? 'button' : 'submit'}
+          variant={slicerFirst ? 'secondary' : 'primary'}
+          disabled={!canExport}
+          onClick={slicerFirst ? () => void save() : undefined}
+        >
           Export {EXPORT_LABELS[settings.format]}
         </Button>
       </div>
@@ -538,6 +544,7 @@ export function SlicerRow({
   selected: SlicerId;
   onSelect(id: SlicerId): void;
   disabled: boolean;
+  /** The main action: the button submits the form (Enter), which launches; else it launches on click. */
   primary: boolean;
   onLaunch(): void;
 }) {
@@ -563,11 +570,11 @@ export function SlicerRow({
           </Select>
         </span>
         <Button
-          type="button"
+          type={primary ? 'submit' : 'button'}
           variant={primary ? 'primary' : 'secondary'}
           disabled={disabled}
           title={none ? NO_SLICER_HINT : 'Hand this file to the slicer without saving it first.'}
-          onClick={onLaunch}
+          onClick={primary ? undefined : onLaunch}
         >
           Open in slicer
         </Button>
