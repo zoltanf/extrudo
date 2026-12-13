@@ -107,7 +107,10 @@ swings the target around the pivot (the pivot keeps its screen place and depth) 
 `zoomAt(…, anchor?)` scales the target's offset from the anchor. A zoom's anchor is the body
 surface under the pointer (the store's `surfaceAt` hook, `surfacePoint` in `selection/pick.ts`:
 BVH ray on the drawn bodies, a section's kept faces and its cap; faces count in wireframe),
-taken at every wheel event; over empty space the target plane, never the pivot. An orbit's
+taken at every wheel event; over empty space the target plane, never the pivot, and while a
+sketch is open always the target plane (`surfaceAt` answers nothing: the sketch's plane is
+what is worked on, `gridStep` follows the size, and e2e maps sketch millimetres through
+it). An orbit's
 pivot is the `pivotAt` hook (`orbitPivot`), taken once at the press: the surface under the
 pointer, else the surface on the view's middle line (where the target shows), else that
 line's point nearest the centre of the bodies' box; without bodies the target, so a blank or

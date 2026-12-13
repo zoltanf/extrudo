@@ -73,7 +73,7 @@ The default mouse controls are:
 |---|---|
 | Orbit | Drag with the middle button (the view turns about the spot of the part under the pointer, or about the middle of the view when you start beside the part) |
 | Pan | Drag with the right button |
-| Zoom | Turn the wheel (it zooms towards the pointer, onto the part under it) |
+| Zoom | Turn the wheel (it zooms towards the pointer, onto the part under it; in a sketch, on the sketch) |
 | Fit everything | `F6` |
 | Fit what is selected | Ctrl+K, **Look at Selection**, or the right-click list |
 

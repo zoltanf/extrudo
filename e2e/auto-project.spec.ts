@@ -71,7 +71,11 @@ async function sketchOnTopFace(page: Page): Promise<string> {
   await expect.poll(() => attr(viewport, 'data-sketch-frames')).toContain(`${id}:0,0,20:0,0,1`);
   // A face sketch opens fitted tight; clear the palette before clicking a far corner.
   const at = await mapping(viewport);
+  const depth = (await attr(viewport, 'data-camera-target')).split(',')[2];
   await zoomOutTo(page, at(0, 0), 150);
+  // In an open sketch the wheel zooms on the target plane, not onto the face under the
+  // pointer (ADR-0008's amendment of 2026-12-13): the target keeps its depth.
+  expect((await attr(viewport, 'data-camera-target')).split(',')[2]).toBe(depth);
   return id;
 }
 

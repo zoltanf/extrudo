@@ -315,6 +315,13 @@ nearer or farther than that plane turned about a point in front of or behind it.
   comes to the surface as the view zooms in, which also brings the ViewCube's and the 3D
   mouse's pivot there. Over empty space the anchor is the target plane's point as before
   (`surfaceAt`, never `pivotAt`: a zoom over empty space must not jump to the part).
+- **While a sketch is open the zoom stays on the target plane**, over a body too (`surfaceAt`
+  answers nothing then; found by CI's e2e run, which zooms out over a body in an open sketch
+  and then clicks sketch millimetres). The sketch's plane is what is worked on, and after the
+  sketch's fit the target is on it or close to it: anchored on a body surface in front of or
+  behind the plane, the sketch under the pointer drifts, the target leaves the plane by the
+  zoom factor, and the grid's step (`gridStep`, from the view's size) no longer matches what
+  the sketch shows. An orbit in a sketch still turns about the surface under the pointer.
 - **The surface** is `surfacePoint` in `selection/pick.ts`: the pointer's ray against the
   picking BVH of the bodies as drawn (hidden and posed bodies left out by `pickableBodies`),
   the nearest face a section keeps or the cap on its cut. Faces count in wireframe too.
@@ -337,4 +344,5 @@ nearer or farther than that plane turned about a point in front of or behind it.
   with a shift, the middle line's point nearest the centre, nothing without bodies or with
   them behind the camera), `pointer.test.ts` (Slicer's drag asks once at the press and turns
   about it), `e2e/viewport.spec.ts` (the surface point stays under the pointer through a wheel
-  and an orbit; an orbit from empty space keeps the middle's surface point in the middle).
+  and an orbit; an orbit from empty space keeps the middle's surface point in the middle),
+  `e2e/auto-project.spec.ts` (a wheel over the face in an open sketch keeps the target's depth).

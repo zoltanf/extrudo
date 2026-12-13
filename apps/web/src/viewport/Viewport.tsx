@@ -562,13 +562,15 @@ export function Viewport({
     return () => viewport.getState().setOccluded(undefined);
   }, [viewport, bodies, sectionClip, posed, drawnStyle]);
   // What navigation zooms onto and turns about (ADR-0008's amendment of 2026-12-13): the
-  // bodies as drawn and a section's cut, whatever the mode.
+  // bodies as drawn and a section's cut. An open sketch keeps the zoom on the target plane:
+  // its plane is what is worked on, and the grid's step follows the view's size.
   useEffect(() => {
     const ask =
-      (find: typeof surfacePoint) =>
+      (find: typeof surfacePoint, inSketch: boolean) =>
       (x: number, y: number, { width, height }: { width: number; height: number }) => {
         const { view, projection } = viewport.getState();
-        const { bodies, meta, posed, clip } = sceneRef.current;
+        const { bodies, meta, posed, clip, sketches } = sceneRef.current;
+        if (!inSketch && sketches.some((s) => s.active)) return undefined;
         return find(
           {
             bodies: pickableBodies(bodies, meta, posed),
@@ -580,8 +582,8 @@ export function Viewport({
           [x, y],
         );
       };
-    viewport.getState().setSurfaceAt(ask(surfacePoint));
-    viewport.getState().setPivotAt(ask(orbitPivot));
+    viewport.getState().setSurfaceAt(ask(surfacePoint, false));
+    viewport.getState().setPivotAt(ask(orbitPivot, true));
     return () => {
       viewport.getState().setSurfaceAt(undefined);
       viewport.getState().setPivotAt(undefined);

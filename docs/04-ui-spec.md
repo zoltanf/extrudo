@@ -333,7 +333,7 @@ brief, voice) is in **`05-brand.md`**. In short:
 |---|---|
 | Orbit | Middle-drag: turns about the body surface under the cursor where the drag starts; from empty space about what is in the middle of the view, at the part's depth (the target when there are no bodies; also ViewCube drag, about the target) |
 | Pan | Right-drag, or Ctrl + middle-drag |
-| Zoom | Wheel (zooms toward the cursor: onto the body surface under it, else the target plane) |
+| Zoom | Wheel (zooms toward the cursor: onto the body surface under it, else the target plane; in an open sketch always the target plane) |
 | Fit all | F6 or double-click middle |
 | Look at selection | Ctrl+K "Look at Selection", or the right-click list (no key; only while something is selected) |
 

@@ -3472,7 +3472,10 @@ Moved out of `CLAUDE.md` on 2026-10-12. Read the entries for the specs you write
 - Over a body, orbit and zoom use the surface under the pointer (ADR-0008's
   amendment of 2026-12-13): an orbit that starts on a body **moves
   `data-camera-target`** (it swings around the pivot), and a wheel there changes
-  the target's depth. The preset tests above run in a blank design, where the
+  the target's depth. **Not while a sketch is open:** there the wheel zooms on
+  the target plane over a body too, so `zoomOutTo` then `mapping()` or
+  `projector()` keeps working in a sketch (`auto-project.spec.ts` asserts the
+  target's depth stays). The preset tests above run in a blank design, where the
   target stays. The surface test uses the debug page's test part in perspective
   (`./#/debug/kernel`, "Render test part"), its top-face point (10, 7, 20)
   through `projector`: the point stays within 1.5 px under the pointer after a
