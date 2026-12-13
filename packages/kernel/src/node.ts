@@ -5,6 +5,7 @@
 
 export { kernelFeatures } from './features';
 export { importRebuilder, importReferences } from './import-rebuild';
+export { bodyTopology, inspectShapes } from './inspect';
 export { loadManifold, type ManifoldLoadOptions } from './manifold';
 export { type LoadOptions, loadOcct } from './occt/load';
 export { type OcctObject, OcctScope } from './occt/scope';

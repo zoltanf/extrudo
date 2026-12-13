@@ -72,6 +72,23 @@ Finds bodies that overlap: { checked: [body ids], hidden?: [ids left out because
 | --- | --- | --- | --- |
 | `bodies` | `({ kind: string, id: string })[]` | no | The bodies to check against each other (references), hidden ones included; all visible bodies when left out. |
 
+## `get_topology`
+
+A body's faces by persistent name, the names measure and the fillet and chamfer inputs take: { body, counts: { faces, edges, vertices }, faces: [{ name, kind: 'face', surface ('plane', 'cylinder', 'cone', 'sphere', 'torus', 'revolution', 'other'), area (mm²), centroid, bbox ({ min, max }), normal? (a plane's, out of the face), axis? ({ origin, direction }), center?, radius?, minorRadius?, halfAngle? }], edges? }. With edges: true each edge too: { name, kind: 'edge', length, curve ('line', 'circle', …), closed, start?, end?, direction?, center?, radius?, sweep?, faces: [face names], edgeBetween? }, edgeBetween being the two faces' names when the edge lies between exactly two (what a fillet's or chamfer's input takes as { edgeBetween: [f, f] }). A body with more than 2000 faces and edges asked for answers { body, counts, over: true, limit }: ask again without edges, or measure a named face. Mm, at the timeline marker. Changes nothing.
+
+| Input | Type | Required | What it is |
+| --- | --- | --- | --- |
+| `body` | `string` | yes | The body: '<feature id>:<n>' (get_bodies), or a feature id that made one. |
+| `edges` | `boolean` | no | Also list the edges, each with the faces it lies between (default: faces only). |
+
+## `measure`
+
+Measures one or two things in the model at the timeline marker, by name, in mm: items: [{ body, face? | edge? | edgeBetween? | vertex? }], a body alone being the body itself. The names come from get_topology (a body's faces and edges), get_feature and list_annotations. Answers { items: [{ body, face?, edge?, vertex?, kind, … the measure as get_topology gives it (a body: volume, area, centroid, bbox) }], bbox? (around them all), pair? } and, for two items, pair: { distance (the smallest, mm), from, to (the closest points, on the first and second item), angle? (degrees, where both have a direction: planes, lines, axes), centers? ({ distance, from, to } between circle or sphere centres and axes, where it differs) }. Two faces give the width or gap between them (two opposite sides of a box: distance = its size, angle 0), two bodies the clearance between them (0 when they touch). A name the body doesn't have is refused with its input path. A free point in space can't be a target. Changes nothing.
+
+| Input | Type | Required | What it is |
+| --- | --- | --- | --- |
+| `items` | `({ body: string, face?: string, edge?: string, edgeBetween?: [string, string], vertex?: string })[]` | yes | One or two things to measure: with two, how far apart they are and at what angle. At most one of face, edge, edgeBetween, vertex per item; none measures the body. |
+
 ## `get_selection`
 
 What the person has selected in the app: [{ kind, id }].

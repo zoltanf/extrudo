@@ -13,6 +13,8 @@ function host(designId: string): AgentHost {
     ready: async () => {},
     bodies: async () => [],
     interference: async () => [],
+    measure: async () => ({ items: [] }),
+    topology: async () => ({ counts: { faces: 0, edges: 0, vertices: 0 } }),
     resolveAnnotation: async () => undefined,
     snapshot: async () => null,
     commands: () => [],

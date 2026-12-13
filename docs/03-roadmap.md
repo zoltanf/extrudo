@@ -1814,9 +1814,10 @@ end to end, faster than in established desktop CAD.
     and `add_sketch`, `move_feature`, `move_marker`; `check_interference` lists what it checked;
     a revision and a note when the design changed in the app; `export` takes `bodies`;
     `screenshot` waits for the view; a sketch's curves come with their endpoints.
-  - [ ] S2 Measuring: distance and clearance between faces, edges, points and bodies, a body's
-    faces (plane or cylinder, origin, normal, radius), and fillet and chamfer messages that name
-    the edge by its faces.
+  - [x] S2 Measuring: `measure` (distance, clearance and angle between named faces, edges,
+    vertices and bodies), `get_topology` (a body's faces and edges by name, with plane normals,
+    cylinder radii and axes), and fillet and chamfer failures that name their edges in `problems`
+    (ADR-0171's slice 2 amendment). A free point as a target is left out.
   - [ ] S3 Sketch editing: add, remove and replace shapes and change a dimension in an existing
     sketch with curve ids kept, and the sketch's remaining degrees of freedom in the answers.
   - Later (not ticked): comparing a body against a reference mesh.
