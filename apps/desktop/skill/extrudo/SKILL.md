@@ -109,7 +109,9 @@ of a change carries `revision`, a number that goes up with each change of the
 design. When something changed since your last call, the answer to your next
 call (whatever the tool) has a second part: "Changed in the app since your
 last call: …" with the features added, removed and changed (id and name), the
-parameters, the marker and the other parts of the design that changed.
+parameters, the marker (`{ from, to }`, each a number of features or
+`"end"` when nothing is rolled back; only when it moved) and the other parts
+of the design that changed.
 **Call `get_design` before you rely on what you knew**: ids, names and values
 you remember may be gone or different. Don't undo their changes.
 

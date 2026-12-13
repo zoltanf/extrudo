@@ -1421,7 +1421,7 @@ describe('agent tools, round two: answers that say more (ADR-0171 §4-6)', () =>
     expect(failed.result.isError).toBe(true);
     expect(parsedNote(failed)).toMatchObject({
       parameters: { changed: ['thickness'] },
-      marker: { from: 2, to: 1 },
+      marker: { from: 'end', to: 1 },
     });
     expect(noteOf(await run(host, 'get_feature', { id: 'nope' }))).toBeUndefined();
     dispatch(

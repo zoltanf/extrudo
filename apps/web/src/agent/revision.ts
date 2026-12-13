@@ -45,7 +45,8 @@ export interface ChangeNote {
   revision: { from: number; to: number };
   features?: { added?: Named[]; removed?: Named[]; changed?: Named[] };
   parameters?: { added?: string[]; removed?: string[]; changed?: string[] };
-  marker?: { from: number; to: number };
+  /** Where the timeline marker was and is: an index, or 'end' (everything computed). */
+  marker?: { from: number | 'end'; to: number | 'end' };
   /** The other top-level document keys whose value changed. */
   other?: string[];
 }
@@ -67,6 +68,12 @@ function diff<T extends { id: string }, R>(
   };
 }
 
+/** The marker as the note says it: 'end' when nothing is rolled back (so adding a feature isn't a move). */
+const markerOf = (doc: ExtrudoDocument): number | 'end' =>
+  doc.timelineMarker === undefined || doc.timelineMarker === doc.features.length
+    ? 'end'
+    : doc.timelineMarker;
+
 const HANDLED = new Set(['features', 'parameters', 'timelineMarker']);
 
 /**
@@ -80,10 +87,7 @@ export function noteChanges(store: DocumentStore): ChangeNote | undefined {
   if (!before || before === now) return undefined;
   const features = diff(before.features, now.features, ({ id, name }) => ({ id, name }));
   const parameters = diff(before.parameters, now.parameters, (p) => p.name);
-  const marker = {
-    from: before.timelineMarker ?? before.features.length,
-    to: now.timelineMarker ?? now.features.length,
-  };
+  const marker = { from: markerOf(before), to: markerOf(now) };
   const keys = new Set([...Object.keys(before), ...Object.keys(now)]);
   const other = [...keys].filter(
     (key) =>
