@@ -85,15 +85,24 @@ export function homeView(): View {
 }
 
 /**
- * Orbits around the target: `yaw` turns about world Z (turntable), `pitch`
- * tilts about the camera's right axis. Radians, right-handed: positive yaw
- * moves the camera counter-clockwise seen from above.
+ * Orbits: `yaw` turns about world Z (turntable), `pitch` tilts about the
+ * camera's right axis. Radians, right-handed: positive yaw moves the camera
+ * counter-clockwise seen from above. The view turns about its target, or
+ * about `pivot` (world mm) when given: the pivot then stays where it shows
+ * on screen and the target swings around it (ADR-0008's amendment of
+ * 2026-12-13: the surface under the pointer).
  */
-export function orbit(view: View, yaw: number, pitch: number): View {
+export function orbit(view: View, yaw: number, pitch: number, pivot?: Vec3): View {
   const q = quat(view.orientation);
   const turn = new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), yaw);
   const tilt = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), pitch);
-  return { ...view, orientation: tuple4(turn.multiply(q).multiply(tilt)) };
+  const next = turn.multiply(q).multiply(tilt);
+  if (!pivot) return { ...view, orientation: tuple4(next) };
+  // The world rotation that carries the old camera frame to the new one, about the pivot.
+  const rotation = next.clone().multiply(q.clone().invert());
+  const about = v3(pivot);
+  const target = v3(view.target).sub(about).applyQuaternion(rotation).add(about);
+  return { ...view, target: tuple3(target), orientation: tuple4(next) };
 }
 
 /**
@@ -123,23 +132,29 @@ export function pan(view: View, dx: number, dy: number, height: number): View {
 /**
  * Zooms by `factor` (< 1 zooms in) towards a point given in normalised device
  * coordinates (−1…1, +y up). The point of the target plane under it stays put:
- * in perspective the camera moves along the cursor ray.
+ * in perspective the camera moves along the cursor ray. With `anchor` (world
+ * mm, the surface under the pointer: ADR-0008's amendment of 2026-12-13) that
+ * point stays put instead, whatever its depth, and the target closes in on it
+ * with the camera; `ndc` is not used then.
  */
 export function zoomAt(
   view: View,
   factor: number,
   ndc: readonly [number, number],
   aspect: number,
+  anchor?: Vec3,
 ): View {
   const size = clampSize(view.size * factor);
   const f = size / view.size;
   const { right, up } = basis(view);
   const target = v3(view.target);
-  const anchor = target
-    .clone()
-    .addScaledVector(right, ((ndc[0] - shiftOf(view)) * view.size * aspect) / 2)
-    .addScaledVector(up, (ndc[1] * view.size) / 2);
-  const next = anchor.clone().add(target.sub(anchor).multiplyScalar(f));
+  const fixed = anchor
+    ? v3(anchor)
+    : target
+        .clone()
+        .addScaledVector(right, ((ndc[0] - shiftOf(view)) * view.size * aspect) / 2)
+        .addScaledVector(up, (ndc[1] * view.size) / 2);
+  const next = fixed.clone().add(target.sub(fixed).multiplyScalar(f));
   return { ...view, target: tuple3(next), size };
 }
 

@@ -127,7 +127,7 @@ clicks the ViewCube's Top face and checks the camera orientation.
 
 - Orbit pivots on the target, and zoom anchors on the target plane, not on
   the geometry under the cursor. Picking (P1-02 / P2) can add a depth pick for
-  both.
+  both. (Done: the amendment of 2026-12-13.)
 - Touch gestures are not mapped yet (touch drags do nothing on the canvas).
 - Named views stayed disabled in the nav bar until the 2026-10-10 amendment,
   which wires both places up (save, restore, rename, delete).
@@ -281,3 +281,60 @@ day:
   Shift + left-click, the names), `store.test.ts` (old values), `e2e/viewport.spec.ts` (the
   submenu, its descriptions, the dialog in step with it, Spindle's Shift swap by real drags).
 
+## Amendment, 2026-12-13: orbit and zoom about the surface under the pointer
+
+The owner, filleting small slot edges inside a frame-shaped part: after zooming in on a detail,
+an orbit swung the whole part off the screen, "the rotation point is somewhere in the
+background". The Consequences above named the cause: orbit pivoted on the target and zoom
+anchored on the target plane, so the target's depth never followed the model, and a detail
+nearer or farther than that plane turned about a point in front of or behind it.
+
+- **Orbit turns about the body surface under the pointer** where the drag starts.
+  `orbit(view, yaw, pitch, pivot?)` keeps the same turntable-and-tilt orientation and, with a
+  pivot, swings the target around it by the same rotation, so the pivot keeps its place on the
+  screen and its depth in both projections. The pivot is taken once, at the press, for the
+  nav drags of every preset and the nav-bar Orbit tool (`useNavigation`) and for Slicer's free
+  left-drag (`attachPointerInput`). The ViewCube's drag and the 3D mouse have no pointer on the
+  model and keep the target.
+- **An orbit that starts over empty space turns about what is in the middle of the view, at
+  the part's depth** (the owner, the same day, trying the first cut: "it's just orbiting around
+  the camera"). The first cut kept the target there, but the target is only as deep as earlier
+  zooms and pans left it: zoom onto a near wall, pan off it, and the target sits close to the
+  camera while the part is far behind, so the view pivoted almost in place. `orbitPivot` in
+  `selection/pick.ts` takes, in order: the surface under the pointer; the surface on the
+  view's middle line (the ray through where the target shows, so a shifted view's middle is
+  the open part's); the point of that line nearest the centre of the bodies' bounding box (a
+  frame seen through its opening turns about its own middle). Without bodies, or with all of
+  them behind the perspective camera, there is no pivot and the orbit turns about the target
+  as before: a blank or sketch-only design is unchanged. The view offers it as the store's
+  `pivotAt` hook beside `surfaceAt`.
+- **Zoom closes in on the body surface under the pointer.** `zoomAt(…, anchor?)` scales the
+  target's offset from the anchor by the zoom factor, at any depth; the perspective camera's
+  offset does the same, so the anchor stays under the pointer and the camera never passes through
+  it. The wheel and pinch take the anchor at every event, a zoom drag at its press. The target
+  comes to the surface as the view zooms in, which also brings the ViewCube's and the 3D
+  mouse's pivot there. Over empty space the anchor is the target plane's point as before
+  (`surfaceAt`, never `pivotAt`: a zoom over empty space must not jump to the part).
+- **The surface** is `surfacePoint` in `selection/pick.ts`: the pointer's ray against the
+  picking BVH of the bodies as drawn (hidden and posed bodies left out by `pickableBodies`),
+  the nearest face a section keeps or the cap on its cut. Faces count in wireframe too.
+  Sketches, construction geometry and the grid are not surfaces. The view offers it to the
+  navigation code as the store's `surfaceAt` hook (like `occluded`), read through a ref of the
+  drawn scene, in every mode.
+- **Rejected:** moving the target to the pivot at the press (the view would jump to centre it,
+  or need a vertical shift beside the horizontal one); reading the depth buffer under the
+  pointer (a synchronous GPU read on every wheel event, and the ray against the BVH is already
+  there and exact); always turning about the selection or the bodies' centre (it is not where
+  the pointer is). For the empty-space pivot the owner proposed the origin point: right for a
+  part modelled around the origin, but a part elsewhere, or a detail far from the origin,
+  swings off the screen; and the bodies' centre alone: the part spins in place, but a
+  zoomed-in detail still swings away. The middle of the view keeps what is looked at in
+  place at any zoom and equals the centre when the whole part is in view.
+- Tests: `camera.test.ts` (the pivot's and the anchor's screen place in both projections, the
+  target's swing and approach, the old behaviour without them), `pick-section.test.ts`
+  (`surfacePoint`: faces, empty space, wireframe, several bodies, a section's cap and kept
+  face; `orbitPivot`: under the pointer, the middle's surface whatever the target's depth and
+  with a shift, the middle line's point nearest the centre, nothing without bodies or with
+  them behind the camera), `pointer.test.ts` (Slicer's drag asks once at the press and turns
+  about it), `e2e/viewport.spec.ts` (the surface point stays under the pointer through a wheel
+  and an orbit; an orbit from empty space keeps the middle's surface point in the middle).

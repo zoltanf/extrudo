@@ -30,7 +30,7 @@ import {
   worldToSketch,
 } from '@extrudo/core';
 import { type BodyMesh, EDGE_MESH, EDGE_SEAM } from '@extrudo/kernel';
-import { BufferAttribute, BufferGeometry, DoubleSide, Ray, Vector3 } from 'three';
+import { Box3, BufferAttribute, BufferGeometry, DoubleSide, Ray, Vector3 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import { whenIdle } from '../idle';
 import { clipDistance, isClipped, isClippedAny, type SectionClip } from '../section/clip';
@@ -372,6 +372,81 @@ function capDepth(scene: PickScene, ray: Ray, far: number): number | undefined {
     }
   }
   return nearest;
+}
+
+/** How far along `ray` it first meets a drawn body: a face a section keeps, or the cap on its cut. */
+function surfaceDepth(scene: PickScene, ray: Ray): number | undefined {
+  let depth: number | undefined;
+  for (const body of scene.bodies) {
+    const { bvh } = indexOf(body.mesh);
+    if (!scene.clip || scene.clip.length === 0) {
+      const hit = bvh.raycastFirst(ray, DoubleSide, 0, depth ?? Infinity);
+      if (hit) depth = hit.distance;
+      continue;
+    }
+    for (const hit of bvh.raycast(ray, DoubleSide, 0, depth ?? Infinity)) {
+      if (depth !== undefined && hit.distance >= depth) continue;
+      if (!isClippedAny(scene.clip, hit.point.x, hit.point.y, hit.point.z)) depth = hit.distance;
+    }
+  }
+  return capDepth(scene, ray, depth ?? Infinity) ?? depth;
+}
+
+const along = (ray: Ray, depth: number): [number, number, number] => [
+  ray.origin.x + ray.direction.x * depth,
+  ray.origin.y + ray.direction.y * depth,
+  ray.origin.z + ray.direction.z * depth,
+];
+
+/**
+ * Where the pointer's ray first meets a drawn body, world mm: a face that a section keeps, or
+ * the cap on its cut. What a zoom closes in on (ADR-0008's amendment of 2026-12-13). Faces
+ * count in wireframe too (`occluding` is not asked): the body is there to zoom onto.
+ * `undefined` over empty space.
+ */
+export function surfacePoint(
+  scene: PickScene,
+  camera: PickCamera,
+  at: readonly [number, number],
+): [number, number, number] | undefined {
+  if (camera.width <= 0 || camera.height <= 0) return undefined;
+  const { ray } = eyeFor(camera, at);
+  const depth = surfaceDepth(scene, ray);
+  return depth === undefined ? undefined : along(ray, depth);
+}
+
+const boxScratch = new Box3();
+
+/**
+ * What an orbit that starts at `at` turns about, world mm (ADR-0008's amendment of
+ * 2026-12-13): the body surface under the pointer; over empty space the surface in the middle
+ * of the view (where the view's target shows), or, with nothing there either, the point of
+ * that middle line nearest the centre of the bodies' box, so the view turns about what it
+ * looks at, at the part's depth, wherever earlier zooms and pans left the target.
+ * `undefined` without bodies, or with all of them behind the perspective camera: the caller
+ * keeps the target.
+ */
+export function orbitPivot(
+  scene: PickScene,
+  camera: PickCamera,
+  at: readonly [number, number],
+): [number, number, number] | undefined {
+  if (camera.width <= 0 || camera.height <= 0 || scene.bodies.length === 0) return undefined;
+  const under = surfacePoint(scene, camera, at);
+  if (under) return under;
+  const middle: [number, number] = [
+    ((shiftOf(camera.view) + 1) / 2) * camera.width,
+    camera.height / 2,
+  ];
+  const { ray } = eyeFor(camera, middle);
+  const depth = surfaceDepth(scene, ray);
+  if (depth !== undefined) return along(ray, depth);
+  const box = new Box3();
+  for (const body of scene.bodies) box.union(indexOf(body.mesh).bvh.getBoundingBox(boxScratch));
+  if (box.isEmpty()) return undefined;
+  const centre = box.getCenter(new Vector3());
+  const nearest = centre.sub(ray.origin).dot(ray.direction);
+  return nearest > 1e-6 ? along(ray, nearest) : undefined;
 }
 
 // Pointer picking -----------------------------------------------------------------

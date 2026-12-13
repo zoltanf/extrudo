@@ -6,7 +6,7 @@
  * mode picks in 3D (`useModelInput`).
  */
 import { type RefObject, useEffect } from 'react';
-import { orbit } from './camera';
+import { orbit, type Vec3 } from './camera';
 import { dragAction, freeDragAction, type NavAction, ORBIT_RATE } from './navigation';
 import type { ViewportStore } from './store';
 
@@ -99,6 +99,8 @@ export function attachPointerInput(
         box: boolean;
         /** The drag orbits (Slicer): the camera follows the pointer from `last`. */
         nav: NavAction | undefined;
+        /** What that orbit turns about, taken at the press (`pivotAt`: ADR-0008, 2026-12-13). */
+        pivot: Vec3 | undefined;
         last: { x: number; y: number };
         /** The long press opened the menu: the release does nothing. */
         menu: boolean;
@@ -171,6 +173,10 @@ export function attachPointerInput(
   };
   const startNav = (current: NonNullable<typeof press>, nav: NavAction) => {
     current.nav = nav;
+    const r = el.getBoundingClientRect();
+    current.pivot = viewport
+      .getState()
+      .pivotAt?.(current.x - r.left, current.y - r.top, { width: r.width, height: r.height });
     current.last = { x: current.x, y: current.y };
     onNavDrag?.(nav);
   };
@@ -185,7 +191,7 @@ export function attachPointerInput(
     current.last = { x, y };
     if (dx === 0 && dy === 0) return;
     const { view, setView } = viewport.getState();
-    setView(orbit(view, -dx * ORBIT_RATE, -dy * ORBIT_RATE));
+    setView(orbit(view, -dx * ORBIT_RATE, -dy * ORBIT_RATE, current.pivot));
   };
   const finishBox = (from: { x: number; y: number }, x: number, y: number, toggle: boolean) => {
     onBoxChange(undefined);
@@ -247,6 +253,7 @@ export function attachPointerInput(
       dragging: false,
       box: false,
       nav: undefined,
+      pivot: undefined,
       last: { x: e.clientX, y: e.clientY },
       menu: false,
       timer: undefined as ReturnType<typeof setTimeout> | undefined,

@@ -3469,6 +3469,24 @@ Moved out of `CLAUDE.md` on 2026-10-12. Read the entries for the specs you write
   nav tool (Orbit/Zoom/Pan), `pickTool` or a key ends it, and a menu-only tool
   marks its group's trigger with `data-active`.
 
+- Over a body, orbit and zoom use the surface under the pointer (ADR-0008's
+  amendment of 2026-12-13): an orbit that starts on a body **moves
+  `data-camera-target`** (it swings around the pivot), and a wheel there changes
+  the target's depth. The preset tests above run in a blank design, where the
+  target stays. The surface test uses the debug page's test part in perspective
+  (`./#/debug/kernel`, "Render test part"), its top-face point (10, 7, 20)
+  through `projector`: the point stays within 1.5 px under the pointer after a
+  wheel and after a middle-drag, and the target's distance to it scales with
+  the size (wheel) or stays (orbit). Wait for the camera to stop after a wheel
+  (several events). An orbit that starts **beside** a body turns about the
+  surface in the middle of the view (else the middle line's point nearest the
+  bodies' centre), so it moves the target too unless the target is that point;
+  only a scene without bodies keeps the target. The test finds the middle's
+  surface point from a wheel step there (anchor = (t₁ − f·t₀)/(1 − f), f the
+  size ratio; it must differ from the target, else the wheel missed the part)
+  and checks it still shows in the middle after a middle-drag from the view's
+  top-left corner (+60 px).
+
 - Projection, grid and "Show/Hide XY plane" buttons change the canvas picture
   (compared by `canvas.screenshot()`) and are remembered across a reload.
   Right-click menus stay out of the view and the panels (none open over nav,
