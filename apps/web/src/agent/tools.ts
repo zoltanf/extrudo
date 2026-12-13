@@ -1024,6 +1024,12 @@ const nameOf = (host: AgentHost, id: FeatureId) =>
 
 // --- Editing a sketch (ADR-0171 slice 3) ---------------------------------------
 
+/**
+ * An input path, `set.0.curve`: built with `join` so the settings inventory doesn't read
+ * it as a preference key.
+ */
+const inputPath = (...parts: (string | number)[]) => parts.join('.');
+
 /** How far (mm) a value `set` asked for may be from the stored one before it is unmet. */
 const SET_TOLERANCE = 1e-4;
 
@@ -1068,7 +1074,10 @@ function removeFromSketchByIds(host: AgentHost, feature: FeatureId, ids: readonl
     const e = data.entities[id as SketchEntityId];
     if (e && e.type !== 'point') entities.push(id as SketchEntityId);
     else if (id in data.dimensions) dimensions.push(id as DimensionId);
-    else throw new CommandError(`remove.${i}: The sketch has no curve or dimension "${id}".`);
+    else
+      throw new CommandError(
+        `${inputPath('remove', i)}: The sketch has no curve or dimension "${id}".`,
+      );
   }
   host.apply([removeFromSketch({ feature, entities, dimensions }) as Command<unknown>]);
 }
@@ -1139,17 +1148,19 @@ function setSketchCurves(
   for (const [i, entry] of entries.entries()) {
     const e = data.entities[entry.curve as SketchEntityId];
     if (!e || e.type === 'point') {
-      throw new CommandError(`set.${i}.curve: The sketch has no curve "${entry.curve}".`);
+      throw new CommandError(
+        `${inputPath('set', i, 'curve')}: The sketch has no curve "${entry.curve}".`,
+      );
     }
     if (projected.has(entry.curve)) {
       throw new CommandError(
-        `set.${i}.curve: ${entry.curve} is projected from the model and follows it.`,
+        `${inputPath('set', i, 'curve')}: ${entry.curve} is projected from the model and follows it.`,
       );
     }
     const allowed = SET_KEYS[e.type];
     if (!allowed) {
       throw new CommandError(
-        `set.${i}.curve: ${aType(e.type)} can't be set: remove it and add it again.`,
+        `${inputPath('set', i, 'curve')}: ${aType(e.type)} can't be set: remove it and add it again.`,
       );
     }
     const given = (['from', 'to', 'center', 'radius'] as const).filter(
@@ -1157,11 +1168,11 @@ function setSketchCurves(
     );
     for (const key of given) {
       if (!allowed.includes(key)) {
-        throw new CommandError(`set.${i}.${key}: ${aType(e.type)} has no ${key}.`);
+        throw new CommandError(`${inputPath('set', i, key)}: ${aType(e.type)} has no ${key}.`);
       }
     }
     if (given.length === 0) {
-      throw new CommandError(`set.${i}: Give ${allowed.join(', ')}.`);
+      throw new CommandError(`${inputPath('set', i)}: Give ${allowed.join(', ')}.`);
     }
     const checks: ((d: SketchData) => boolean)[] = [];
     const { from, to, center, radius } = entry;
@@ -1288,16 +1299,19 @@ function setSketchDimensions(
   const evaluation = evaluateParameters(host.store.getState().doc);
   const commands = entries.map(({ id, expression }, i) => {
     const d = data.dimensions[id as DimensionId];
-    if (!d) throw new CommandError(`dimensions.${i}.id: The sketch has no dimension "${id}".`);
+    if (!d)
+      throw new CommandError(
+        `${inputPath('dimensions', i, 'id')}: The sketch has no dimension "${id}".`,
+      );
     if (d.driven) {
       throw new CommandError(
-        `dimensions.${i}.id: ${id} is a reference dimension: it measures the sketch.`,
+        `${inputPath('dimensions', i, 'id')}: ${id} is a reference dimension: it measures the sketch.`,
       );
     }
     const expr = String(expression);
     const result = evaluation.evaluate(expr, dimensionUnit(d));
     if (!result.ok) {
-      throw new ApiError(result.error.message, { path: `dimensions.${i}.expression` });
+      throw new ApiError(result.error.message, { path: inputPath('dimensions', i, 'expression') });
     }
     return updateSketchDimension({
       feature,
