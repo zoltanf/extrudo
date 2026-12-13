@@ -1817,8 +1817,9 @@ end to end, faster than in established desktop CAD.
   - [ ] S2 Measuring: distance and clearance between faces, edges, points and bodies, a body's
     faces (plane or cylinder, origin, normal, radius), and fillet and chamfer messages that name
     the edge by its faces.
-  - [ ] S3 Sketch editing: add, remove and replace shapes and change a dimension in an existing
-    sketch with curve ids kept, and the sketch's remaining degrees of freedom in the answers.
+  - [x] S3 Sketch editing: add, remove and replace shapes and change a dimension in an existing
+    sketch with curve ids kept, and the sketch's remaining degrees of freedom in the answers
+    (`edit_sketch`, `freedom`, `get_feature`'s `dimensions`, an arc's `radius`).
   - Later (not ticked): comparing a body against a reference mesh.
 
 ## Phase 7 — Later (lowest priority, after everything else)

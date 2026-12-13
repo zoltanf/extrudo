@@ -223,7 +223,9 @@ release (unzip it into the client's skills folder).
 starts the built app with a throwaway data directory (under `xvfb-run -a` on a
 headless machine; Chromium's headless Ozone platform crashes Electron) and runs
 token, tools, skill, a sketch, an extrude, a parameter change and the body's
-volume against it; `--examples` runs the skill's worked examples.
+volume against it, then the round-two tools (ADR-0171), a sketch's `freedom` and
+a dimension changed with `edit_sketch`; `--examples` runs the skill's worked
+examples.
 
 ## Smoke test
 
