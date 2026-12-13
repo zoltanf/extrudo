@@ -55,6 +55,51 @@ Check it:
 Two bodies: the box (60 × 40 × 30 mm) and the lid (60 × 40 × 7 mm). Making the
 box taller is now one call: `set_parameter` `height` to `"45 mm"`.
 
+## Parameters in groups, and a feature put earlier
+
+A plate with a post and a rounded corner. The sizes come in one call, grouped
+and commented; a hole forgotten after the fillet goes in before it instead of
+at the end.
+
+```json
+{ "tool": "new_design", "args": { "name": "Plate and post" } }
+{ "tool": "set_parameters", "args": { "parameters": [{ "name": "width", "expression": "60 mm", "group": "Size", "comment": "Plate width" }, { "name": "depth", "expression": "40 mm", "group": "Size" }, { "name": "wall", "expression": "4 mm", "group": "Strength", "comment": "Thickness of plate and post" }, { "name": "inner", "expression": "width - 2 * wall", "group": "Size" }, { "name": "hole", "expression": "5 mm", "group": "Fit" }] } }
+```
+
+The plate, the post joined at its left end, and the corner between them:
+
+```json
+{ "tool": "add_feature", "args": { "type": "box", "name": "Plate", "inputs": { "length": "width", "width": "depth", "height": "wall" } } }
+{ "tool": "add_feature", "args": { "type": "box", "name": "Post", "inputs": { "x": "-(width - wall) / 2", "length": "wall", "width": "depth", "height": "30 mm", "operation": "join" } } }
+{ "tool": "add_feature", "args": { "type": "fillet", "name": "Round", "inputs": { "edges": { "edgeBetween": ["box:<Plate id>:cap:end", "box:<Post id>:side:right"] }, "radius": "wall / 2" } } }
+```
+
+A screw hole, forgotten. It goes right before the fillet (`before`), so the
+fillet stays last and nothing is removed or re-added:
+
+```json
+{ "tool": "add_feature", "args": { "type": "cylinder", "name": "Hole", "inputs": { "x": "width / 4", "diameter": "hole", "height": "wall", "operation": "cut" }, "before": "<Round id>" } }
+```
+
+A feature can also be moved later: `move_feature` puts the hole right after
+the plate, and `get_design` shows the timeline order.
+
+```json
+{ "tool": "move_feature", "args": { "id": "<Hole id>", "after": "<Plate id>" } }
+{ "tool": "get_design", "args": {} }
+```
+
+Tidying the parameters: `inner` is used by nothing, so it can go; `wall` is
+renamed, and every expression and feature input that used it follows.
+
+```json
+{ "tool": "remove_parameter", "args": { "name": "inner" } }
+{ "tool": "rename_parameter", "args": { "name": "wall", "newName": "wall_t" } }
+```
+
+Timeline: Plate, Hole, Post, Round. Asking `remove_parameter` for `width` now
+is refused, naming the features that use it.
+
 ## A parametric bracket
 
 An L-shaped bracket: a base plate with two screw holes and an upright, the

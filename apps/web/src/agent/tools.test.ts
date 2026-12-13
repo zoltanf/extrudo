@@ -2,15 +2,19 @@ import { Design } from '@extrudo/api';
 import {
   type AnnotationId,
   addAnnotation,
+  addParameter as addParameterCommand,
   type BodyId,
   type ExtrudoDocument,
   type GeomFingerprint,
   type GeomRef,
+  moveTimelineMarker,
   renameFeature,
   type SketchData,
+  updateBody,
+  updateParameter,
 } from '@extrudo/core';
 import type { ProjectSummary } from '@extrudo/storage';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { AgentReply } from '../platform/agent';
 import type { SnapshotOptions } from '../viewport/snapshotView';
 import type { AgentHost } from './host';
@@ -585,10 +589,51 @@ describe('the agent tools, the rest (coverage)', () => {
         { a: body, b: 'x:0', volume: 12.34567, box: { min: [0, 0, 0], max: [1, 2, 3.00004] } },
       ];
     };
-    expect(jsonOf(await runTool('check_interference', {}, context(host)))).toEqual([
-      { a: body, b: 'x:0', volume: 12.346, box: { min: [0, 0, 0], max: [1, 2, 3] } },
-    ]);
+    expect(jsonOf(await runTool('check_interference', {}, context(host)))).toEqual({
+      checked: [body, 'x:0'],
+      interferences: [
+        { a: body, b: 'x:0', volume: 12.346, box: { min: [0, 0, 0], max: [1, 2, 3] } },
+      ],
+    });
     expect(asked).toEqual([[body, 'x:0']]);
+  });
+
+  it('says which bodies it checked and left out, and refuses fewer than two (ADR-0171 §3)', async () => {
+    const { host, model, store } = plateHost();
+    const [, extrude] = store.getState().doc.features;
+    const body = `${extrude?.id}:0`;
+    const computed = (bodies: string[]) =>
+      model.getState().computed({
+        features: {},
+        bodies: Object.fromEntries(bodies.map((b) => [b, {}])) as Record<BodyId, unknown>,
+        doc: store.getState().doc,
+      });
+    const check = (args: Record<string, unknown> = {}) =>
+      runTool('check_interference', args, context(host));
+    computed([]);
+    expect(textOf(await check())).toBe('No body to check.');
+    computed([body]);
+    const one = await check();
+    expect(one.result.isError).toBe(true);
+    expect(textOf(one)).toBe(`Only one body to check (${body} Body1): interference needs two.`);
+    // Two bodies, one hidden: one is left to check, and the hidden one is named.
+    store
+      .getState()
+      .dispatch(updateBody({ id: 'x:0' as BodyId, changes: { name: 'Lid', visible: false } }));
+    computed([body, 'x:0']);
+    expect(textOf(await check())).toBe(
+      `Only one body to check (${body} Body1): interference needs two. Hidden: x:0. Pass \`bodies\` to check hidden ones.`,
+    );
+    host.interference = async () => [];
+    const named = jsonOf(
+      await check({
+        bodies: [
+          { kind: 'body', id: body },
+          { kind: 'body', id: 'x:0' },
+        ],
+      }),
+    );
+    expect(named).toEqual({ checked: [body, 'x:0'], interferences: [] });
   });
 });
 
@@ -1317,5 +1362,160 @@ describe('agent tools, round two: the timeline (ADR-0171 §2)', () => {
     expect(end.result).toEqual({ marker: 2, rolledBack: [] });
     expect(textOf(await run(host, 'move_marker', {}))).toBe('Give after or before.');
     expect(textOf(await run(host, 'move_marker', { after: 'x' }))).toBe('There is no feature "x".');
+  });
+});
+
+describe('agent tools, round two: answers that say more (ADR-0171 §4-6)', () => {
+  const run = (host: AgentHost, tool: string, args: Record<string, unknown> = {}, extra = {}) =>
+    runTool(tool, args, context(host, extra));
+  const noteOf = (reply: AgentReply) =>
+    reply.result.content
+      .slice(1)
+      .map((c) => (c as { text: string }).text)
+      .find((t) => t.startsWith('Changed in the app since your last call: '));
+  const parsedNote = (reply: AgentReply) =>
+    JSON.parse(
+      (noteOf(reply) as string).replace(/^[^{]*/, '').replace(/\. Read get_design.*$/, ''),
+    );
+
+  it('numbers the revision: up after a change, in get_design, the answers, undo and redo', async () => {
+    const { host } = plateHost();
+    const first = jsonOf(await run(host, 'get_design')).revision;
+    expect(first).toBe(0);
+    const changed = jsonOf(await run(host, 'set_parameter', { name: 'w', expression: '1 mm' }));
+    expect(changed.revision).toBeGreaterThan(first);
+    expect(jsonOf(await run(host, 'get_design')).revision).toBe(changed.revision);
+    const undone = jsonOf(await run(host, 'undo'));
+    expect(undone.revision).toBeGreaterThan(changed.revision);
+    expect(jsonOf(await run(host, 'redo')).revision).toBeGreaterThan(undone.revision);
+  });
+
+  it('adds a note when the app changed the design between two calls: once, on any tool', async () => {
+    const { host, store } = plateHost();
+    const [sketch] = store.getState().doc.features;
+    // The first call has nothing to compare with.
+    const first = await run(host, 'get_design');
+    expect(first.result.content).toHaveLength(1);
+    expect(noteOf(await run(host, 'get_design'))).toBeUndefined();
+    // The person works in the app.
+    store.getState().dispatch(renameFeature({ id: sketch?.id as never, name: 'Outline' }));
+    const read = await run(host, 'list_commands');
+    expect(read.result.content).toHaveLength(2);
+    expect(noteOf(read)).toMatch(/Read get_design before you rely on what you knew\.$/);
+    expect(parsedNote(read)).toEqual({
+      revision: { from: 0, to: 1 },
+      features: { changed: [{ id: sketch?.id, name: 'Outline' }] },
+    });
+    // Seen now: the next call says nothing.
+    expect(noteOf(await run(host, 'list_commands'))).toBeUndefined();
+  });
+
+  it('puts the note on a call that fails and on a change, and lists parameters and the marker', async () => {
+    const { host, store } = plateHost();
+    await run(host, 'get_design');
+    const { dispatch } = store.getState();
+    const thickness = store.getState().doc.parameters[0];
+    dispatch(updateParameter({ id: thickness?.id as never, changes: { expression: '9 mm' } }));
+    dispatch(moveTimelineMarker({ index: 1 }));
+    const failed = await run(host, 'get_feature', { id: 'nope' });
+    expect(failed.result.isError).toBe(true);
+    expect(parsedNote(failed)).toMatchObject({
+      parameters: { changed: ['thickness'] },
+      marker: { from: 2, to: 1 },
+    });
+    expect(noteOf(await run(host, 'get_feature', { id: 'nope' }))).toBeUndefined();
+    dispatch(
+      addParameterCommand({
+        parameter: { id: 'pq' as never, name: 'q', expression: '1 mm', unit: 'length' },
+      }),
+    );
+    const change = await run(host, 'set_parameter', { name: 'q', expression: '2 mm' });
+    expect(change.result.content.length).toBe(2);
+    expect(parsedNote(change).parameters).toEqual({ added: ['q'] });
+    // The call's own change is not news to the next one.
+    expect(noteOf(await run(host, 'get_design'))).toBeUndefined();
+  });
+
+  it('exports the bodies named, hidden ones included, and names them in the answer', async () => {
+    const { host, model, store } = plateHost();
+    const [, extrude] = store.getState().doc.features;
+    const body = `${extrude?.id}:0`;
+    store
+      .getState()
+      .dispatch(updateBody({ id: 'x:0' as BodyId, changes: { name: 'Lid', visible: false } }));
+    model.getState().computed({
+      features: {},
+      bodies: { [body]: {}, 'x:0': {} } as Record<BodyId, unknown>,
+      doc: store.getState().doc,
+    });
+    const asked: unknown[][] = [];
+    host.exportModel = async (...args) => {
+      asked.push(args);
+      return new Uint8Array([1]);
+    };
+    const all = await run(host, 'export', { format: 'step' });
+    expect(textOf(all)).toBe('Exported Plate as STEP: Body1.');
+    expect(asked[0]).toEqual(['step', undefined]);
+    const some = await run(host, 'export', {
+      format: 'stl',
+      bodies: [
+        { kind: 'body', id: 'x:0' },
+        { kind: 'body', id: body },
+      ],
+    });
+    expect(textOf(some)).toBe('Exported Plate as STL: Body1, Lid.');
+    expect(asked[1]).toEqual(['stl', ['x:0', body]]);
+    expect(some.file?.format).toBe('stl');
+    const missing = await run(host, 'export', {
+      format: 'stl',
+      bodies: [{ kind: 'body', id: 'zz' }],
+    });
+    expect(textOf(missing)).toMatch(/^bodies\.0: There is no body "zz"/);
+  });
+
+  it('waits for the 3D view: null twice then a picture, and an error after the wait', async () => {
+    const { host } = plateHost();
+    let calls = 0;
+    host.snapshot = async () => (++calls <= 2 ? null : new Blob([new Uint8Array([137])]));
+    const quick = { drawWaitMs: 100, drawRetryMs: 1 };
+    const ok = await run(host, 'screenshot', {}, quick);
+    expect(ok.result.isError).toBeUndefined();
+    expect(ok.result.content[0]?.type).toBe('image');
+    expect(calls).toBe(3);
+
+    host.snapshot = async () => {
+      calls += 1;
+      return null;
+    };
+    vi.useFakeTimers();
+    try {
+      const pending = run(host, 'screenshot', {});
+      await vi.advanceTimersByTimeAsync(5200);
+      const failed = await pending;
+      expect(failed.result.isError).toBe(true);
+      expect(textOf(failed)).toBe("The 3D view still isn't drawn after 5 s: try again.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refuses bodies that are all hidden at once, without asking the view', async () => {
+    const { host, model, store } = plateHost();
+    store
+      .getState()
+      .dispatch(updateBody({ id: 'x:0' as BodyId, changes: { name: 'Lid', visible: false } }));
+    model.getState().computed({
+      features: {},
+      bodies: { 'x:0': {} } as Record<BodyId, unknown>,
+      doc: store.getState().doc,
+    });
+    let asked = 0;
+    host.snapshot = async () => {
+      asked += 1;
+      return null;
+    };
+    const reply = await run(host, 'screenshot', { bodies: [{ kind: 'body', id: 'x:0' }] });
+    expect(textOf(reply)).toMatch(/^None of those bodies is shown/);
+    expect(asked).toBe(0);
   });
 });

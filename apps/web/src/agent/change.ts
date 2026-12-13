@@ -8,6 +8,7 @@ import { CommandError, type ExtrudoDocument } from '@extrudo/core';
 import type { ProjectSummary } from '@extrudo/storage';
 import type { AgentReply } from '../platform/agent';
 import { type AgentHost, settled } from './host';
+import { revisionOf } from './revision';
 
 export const BUSY =
   'Finish the sketch or close the open dialog in Extrudo first: a change now would join it.';
@@ -26,6 +27,10 @@ export interface AgentContext {
   exportTurn(): Promise<void>;
   /** How long a change waits for the recompute (ms). */
   settleMs?: number;
+  /** How long a screenshot waits for the 3D view to be drawn (ms); default 5000. */
+  drawWaitMs?: number;
+  /** The pause between a screenshot's tries (ms); default 200. */
+  drawRetryMs?: number;
 }
 
 export const text = (value: string): AgentReply => ({
@@ -110,6 +115,7 @@ export async function change(
   const model = host.model.getState();
   return json({
     done: `Agent: ${name}`,
+    revision: revisionOf(store),
     ...(summary !== undefined && { result: summary }),
     ...(model.status === 'failed' && { recomputeFailed: model.error }),
     problems,

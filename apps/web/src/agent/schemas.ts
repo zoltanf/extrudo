@@ -95,7 +95,9 @@ const shape = z.discriminatedUnion('shape', [
       width: expr('A width dimension on the bottom edge').optional(),
       height: expr('A height dimension on the side edge').optional(),
     })
-    .describe('A rectangle from two opposite corners, optionally dimensioned.'),
+    .describe(
+      "A rectangle from two opposite corners, optionally dimensioned. Its four lines come in this order, each from its start to its end: from → (to.x, from.y), → to, → (from.x, to.y), → from; add_sketch's curves list them so.",
+    ),
   z
     .object({
       shape: z.literal('centeredRectangle'),
@@ -104,7 +106,9 @@ const shape = z.discriminatedUnion('shape', [
       width: expr('A width dimension').optional(),
       height: expr('A height dimension').optional(),
     })
-    .describe('A rectangle from its centre and one corner, optionally dimensioned.'),
+    .describe(
+      'A rectangle from its centre and one corner, optionally dimensioned. Its four lines go round from the bottom-left corner (bottom, right, top, left), then two construction diagonals.',
+    ),
   z
     .object({
       shape: z.literal('circle'),
@@ -266,7 +270,7 @@ export const TOOL_SCHEMAS = {
   },
   get_feature: {
     description:
-      "One feature: its type, name, status and inputs as the API's plain values (what add_feature and edit_feature take); a sketch lists its plane, frame (world mm), profiles, regions (each profile's area, box, centroid and loops, as add_sketch answers them) and curves with their reference { kind: 'sketchEntity', id: '<sketch id>/<curve id>' } (a revolve's axis takes one; an extrude's side face of curve <c> is side:<c>); a Mesh to Solid gives its meshToSolid report (faces, planes, cylinders, cones, spheres, tori, unfit { regions, triangles, fraction }, suggestedTolerance?, tolerance? (the fitting tolerance used in mm; absent for faceted), auto? (the tolerance was picked from the mesh), rebuild? (exact or hybrid: hybrid keeps what fits nothing as facets), facets).",
+      "One feature: its type, name, status and inputs as the API's plain values (what add_feature and edit_feature take); a sketch lists its plane, frame (world mm), profiles, regions (each profile's area, box, centroid and loops, as add_sketch answers them) and curves as add_sketch answers them (id, type, from and to, center and radius in sketch mm) with their reference { kind: 'sketchEntity', id: '<sketch id>/<curve id>' } (a revolve's axis takes one; an extrude's side face of curve <c> is side:<c>); a Mesh to Solid gives its meshToSolid report (faces, planes, cylinders, cones, spheres, tori, unfit { regions, triangles, fraction }, suggestedTolerance?, tolerance? (the fitting tolerance used in mm; absent for faceted), auto? (the tolerance was picked from the mesh), rebuild? (exact or hybrid: hybrid keeps what fits nothing as facets), facets).",
     input: z.object({ id: id('The feature id.') }),
   },
   get_bodies: {
@@ -276,13 +280,13 @@ export const TOOL_SCHEMAS = {
   },
   check_interference: {
     description:
-      "Finds bodies that overlap: [{ a, b, volume (mm³), box ({ min, max } mm) }], one entry per pair that shares volume; [] when none do. Touching faces don't count. Run it before finishing a model of several bodies: overlapping bodies print badly. Changes nothing.",
+      "Finds bodies that overlap: { checked: [body ids], hidden?: [ids left out because hidden], interferences: [{ a, b, volume (mm³), box ({ min, max } mm) }] }, one entry per pair that shares volume; none when the list is empty. Touching faces don't count. Fewer than two bodies to check is an error naming them and the hidden ones. Run it before finishing a model of several bodies: overlapping bodies print badly. Changes nothing.",
     input: z.object({
       bodies: z
         .array(geomRef)
         .optional()
         .describe(
-          'The bodies to check against each other (references); all visible bodies when left out.',
+          'The bodies to check against each other (references), hidden ones included; all visible bodies when left out.',
         ),
     }),
   },
@@ -302,7 +306,7 @@ export const TOOL_SCHEMAS = {
   },
   screenshot: {
     description:
-      "A picture of the model as a PNG, framed on the bodies, drawn apart from the person's view (which doesn't move). Without inputs: the app's current view direction, sketches and construction shown, 768 px. Inputs pick another side, only some bodies (framed on them), a section that cuts away what lies past a plane (a floor plan: view 'top', section on 'xy' at the floor's height), the annotations' numbered badges, and the size. Sizes come from get_bodies, not pictures. An open drawing is finished first (back to the model). At most one per second.",
+      "A picture of the model as a PNG, framed on the bodies, drawn apart from the person's view (which doesn't move; waits up to 5 s for the view to be drawn). Without inputs: the app's current view direction, sketches and construction shown, 768 px. Inputs pick another side, only some bodies (framed on them), a section that cuts away what lies past a plane (a floor plan: view 'top', section on 'xy' at the floor's height), the annotations' numbered badges, and the size. Sizes come from get_bodies, not pictures. An open drawing is finished first (back to the model). At most one per second.",
     input: z.object({
       view: z
         .union([z.enum(SNAPSHOT_VIEWS), z.tuple([z.number(), z.number(), z.number()])])
@@ -560,7 +564,7 @@ export const TOOL_SCHEMAS = {
   },
   add_sketch: {
     description:
-      "Adds a sketch on a plane with the shapes given and answers its id, its profiles (the references an extrude's profiles take) and regions: per profile, in the same order, { profile, area (mm²), box and centroid (sketch mm), outer and holes (curve ids), shapes (indices of the shapes bounding it) }, to tell a ring from the hole inside it, and frame: { origin, xDir, yDir, normal } in world mm, where sketch x and y go (a one-side extrude goes along normal). Plane: 'xy', 'xz', 'yz', a construction plane { kind: 'plane', id: '<feature id>' } or a planar face reference. One undo step. At the timeline marker, or right after (after) or before (before) a feature given by id.",
+      "Adds a sketch on a plane with the shapes given and answers its id, its profiles (the references an extrude's profiles take) and regions: per profile, in the same order, { profile, area (mm²), box and centroid (sketch mm), outer and holes (curve ids), shapes (indices of the shapes bounding it) }, to tell a ring from the hole inside it, and frame: { origin, xDir, yDir, normal } in world mm, where sketch x and y go (a one-side extrude goes along normal), and curves: every line, circle and arc drawn as { id, type, ref, shape (index of the input shape), from and to (sketch mm), center and radius, construction? }. Plane: 'xy', 'xz', 'yz', a construction plane { kind: 'plane', id: '<feature id>' } or a planar face reference. One undo step. At the timeline marker, or right after (after) or before (before) a feature given by id.",
     input: z.object({
       plane: z
         .union([z.enum(['xy', 'xz', 'yz']), geomRef])
@@ -679,8 +683,14 @@ export const TOOL_SCHEMAS = {
   save: { description: 'Saves the open design now (it also saves itself).', input: empty },
   export: {
     description:
-      'Exports the visible bodies as STL, 3MF or STEP. Extrudo writes the file and answers its path. At most one every 2 s, 20 MB at most.',
-    input: z.object({ format: z.enum(['stl', '3mf', 'step']) }),
+      'Exports bodies as STL, 3MF or STEP: the visible ones (all when none is), or exactly those in bodies, hidden ones included. Extrudo writes the file and answers its path and the bodies written. At most one every 2 s, 20 MB at most.',
+    input: z.object({
+      format: z.enum(['stl', '3mf', 'step']),
+      bodies: z
+        .array(geomRef)
+        .optional()
+        .describe('Only these bodies (references, ids from get_bodies), hidden ones included.'),
+    }),
   },
   get_skill: {
     description: "The Extrudo skill's SKILL.md: how to model in Extrudo with these tools.",

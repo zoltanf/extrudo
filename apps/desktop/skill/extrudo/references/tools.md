@@ -52,7 +52,7 @@ No inputs.
 
 ## `get_feature`
 
-One feature: its type, name, status and inputs as the API's plain values (what add_feature and edit_feature take); a sketch lists its plane, frame (world mm), profiles, regions (each profile's area, box, centroid and loops, as add_sketch answers them) and curves with their reference { kind: 'sketchEntity', id: '<sketch id>/<curve id>' } (a revolve's axis takes one; an extrude's side face of curve <c> is side:<c>); a Mesh to Solid gives its meshToSolid report (faces, planes, cylinders, cones, spheres, tori, unfit { regions, triangles, fraction }, suggestedTolerance?, tolerance? (the fitting tolerance used in mm; absent for faceted), auto? (the tolerance was picked from the mesh), rebuild? (exact or hybrid: hybrid keeps what fits nothing as facets), facets).
+One feature: its type, name, status and inputs as the API's plain values (what add_feature and edit_feature take); a sketch lists its plane, frame (world mm), profiles, regions (each profile's area, box, centroid and loops, as add_sketch answers them) and curves as add_sketch answers them (id, type, from and to, center and radius in sketch mm) with their reference { kind: 'sketchEntity', id: '<sketch id>/<curve id>' } (a revolve's axis takes one; an extrude's side face of curve <c> is side:<c>); a Mesh to Solid gives its meshToSolid report (faces, planes, cylinders, cones, spheres, tori, unfit { regions, triangles, fraction }, suggestedTolerance?, tolerance? (the fitting tolerance used in mm; absent for faceted), auto? (the tolerance was picked from the mesh), rebuild? (exact or hybrid: hybrid keeps what fits nothing as facets), facets).
 
 | Input | Type | Required | What it is |
 | --- | --- | --- | --- |
@@ -66,11 +66,11 @@ No inputs.
 
 ## `check_interference`
 
-Finds bodies that overlap: [{ a, b, volume (mm³), box ({ min, max } mm) }], one entry per pair that shares volume; [] when none do. Touching faces don't count. Run it before finishing a model of several bodies: overlapping bodies print badly. Changes nothing.
+Finds bodies that overlap: { checked: [body ids], hidden?: [ids left out because hidden], interferences: [{ a, b, volume (mm³), box ({ min, max } mm) }] }, one entry per pair that shares volume; none when the list is empty. Touching faces don't count. Fewer than two bodies to check is an error naming them and the hidden ones. Run it before finishing a model of several bodies: overlapping bodies print badly. Changes nothing.
 
 | Input | Type | Required | What it is |
 | --- | --- | --- | --- |
-| `bodies` | `({ kind: string, id: string })[]` | no | The bodies to check against each other (references); all visible bodies when left out. |
+| `bodies` | `({ kind: string, id: string })[]` | no | The bodies to check against each other (references), hidden ones included; all visible bodies when left out. |
 
 ## `get_selection`
 
@@ -88,7 +88,7 @@ The design's numbered notes (#1, #2, …) in number order, ticked-off ones last:
 
 ## `screenshot`
 
-A picture of the model as a PNG, framed on the bodies, drawn apart from the person's view (which doesn't move). Without inputs: the app's current view direction, sketches and construction shown, 768 px. Inputs pick another side, only some bodies (framed on them), a section that cuts away what lies past a plane (a floor plan: view 'top', section on 'xy' at the floor's height), the annotations' numbered badges, and the size. Sizes come from get_bodies, not pictures. An open drawing is finished first (back to the model). At most one per second.
+A picture of the model as a PNG, framed on the bodies, drawn apart from the person's view (which doesn't move; waits up to 5 s for the view to be drawn). Without inputs: the app's current view direction, sketches and construction shown, 768 px. Inputs pick another side, only some bodies (framed on them), a section that cuts away what lies past a plane (a floor plan: view 'top', section on 'xy' at the floor's height), the annotations' numbered badges, and the size. Sizes come from get_bodies, not pictures. An open drawing is finished first (back to the model). At most one per second.
 
 | Input | Type | Required | What it is |
 | --- | --- | --- | --- |
@@ -249,7 +249,7 @@ Applies a configuration (by id or name): its parameters take the configuration's
 
 **Changes the design.**
 
-Adds a sketch on a plane with the shapes given and answers its id, its profiles (the references an extrude's profiles take) and regions: per profile, in the same order, { profile, area (mm²), box and centroid (sketch mm), outer and holes (curve ids), shapes (indices of the shapes bounding it) }, to tell a ring from the hole inside it, and frame: { origin, xDir, yDir, normal } in world mm, where sketch x and y go (a one-side extrude goes along normal). Plane: 'xy', 'xz', 'yz', a construction plane { kind: 'plane', id: '<feature id>' } or a planar face reference. One undo step. At the timeline marker, or right after (after) or before (before) a feature given by id.
+Adds a sketch on a plane with the shapes given and answers its id, its profiles (the references an extrude's profiles take) and regions: per profile, in the same order, { profile, area (mm²), box and centroid (sketch mm), outer and holes (curve ids), shapes (indices of the shapes bounding it) }, to tell a ring from the hole inside it, and frame: { origin, xDir, yDir, normal } in world mm, where sketch x and y go (a one-side extrude goes along normal), and curves: every line, circle and arc drawn as { id, type, ref, shape (index of the input shape), from and to (sketch mm), center and radius, construction? }. Plane: 'xy', 'xz', 'yz', a construction plane { kind: 'plane', id: '<feature id>' } or a planar face reference. One undo step. At the timeline marker, or right after (after) or before (before) a feature given by id.
 
 | Input | Type | Required | What it is |
 | --- | --- | --- | --- |
@@ -261,8 +261,8 @@ Adds a sketch on a plane with the shapes given and answers its id, its profiles 
 
 Each shape is an object whose `shape` names its kind, with that kind's fields:
 
-- `{ "shape": "rectangle", "from": [number | string, number | string], "to": [number | string, number | string], "width"?: string | number, "height"?: string | number }` — A rectangle from two opposite corners, optionally dimensioned.
-- `{ "shape": "centeredRectangle", "center": [number | string, number | string], "corner": [number | string, number | string], "width"?: string | number, "height"?: string | number }` — A rectangle from its centre and one corner, optionally dimensioned.
+- `{ "shape": "rectangle", "from": [number | string, number | string], "to": [number | string, number | string], "width"?: string | number, "height"?: string | number }` — A rectangle from two opposite corners, optionally dimensioned. Its four lines come in this order, each from its start to its end: from → (to.x, from.y), → to, → (from.x, to.y), → from; add_sketch's curves list them so.
+- `{ "shape": "centeredRectangle", "center": [number | string, number | string], "corner": [number | string, number | string], "width"?: string | number, "height"?: string | number }` — A rectangle from its centre and one corner, optionally dimensioned. Its four lines go round from the bottom-left corner (bottom, right, top, left), then two construction diagonals.
 - `{ "shape": "circle", "center": [number | string, number | string], "diameter": string | number }` — A circle with a diameter dimension.
 - `{ "shape": "line", "from": [number | string, number | string], "to": [number | string, number | string] }` — A line.
 - `{ "shape": "polyline", "points": ([number | string, number | string])[], "closed"?: boolean }` — Lines joined end to end; closed joins the last point to the first.
@@ -432,11 +432,12 @@ No inputs.
 
 ## `export`
 
-Exports the visible bodies as STL, 3MF or STEP. Extrudo writes the file and answers its path. At most one every 2 s, 20 MB at most.
+Exports bodies as STL, 3MF or STEP: the visible ones (all when none is), or exactly those in bodies, hidden ones included. Extrudo writes the file and answers its path and the bodies written. At most one every 2 s, 20 MB at most.
 
 | Input | Type | Required | What it is |
 | --- | --- | --- | --- |
 | `format` | `"stl" \| "3mf" \| "step"` | yes |  |
+| `bodies` | `({ kind: string, id: string })[]` | no | Only these bodies (references, ids from get_bodies), hidden ones included. |
 
 ## `get_skill`
 

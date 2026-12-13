@@ -97,7 +97,8 @@ import {
   text,
   timeline,
 } from './change';
-import { type AgentHost, settled } from './host';
+import { type AgentHost, exportedEntries, settled } from './host';
+import { markSeen, noteChanges, revisionOf } from './revision';
 import { type SketchShape, TOOL_SCHEMAS, type ToolInput, type ToolName } from './schemas';
 import { SHEET_HANDLERS } from './sheetTools';
 
@@ -163,6 +164,7 @@ function designSummary(host: AgentHost) {
   return {
     id: host.designId,
     name: doc.name,
+    revision: revisionOf(host.store),
     parameters: doc.parameters.map(({ id, name, expression, comment, group }) => ({
       id,
       name,
@@ -296,6 +298,63 @@ function sketchFrame(host: AgentHost, id: FeatureId, plane: GeomRef | undefined)
   return { origin: r(frame.origin), xDir: r(frame.x), yDir: r(frame.y), normal: r(frame.normal) };
 }
 
+/**
+ * A sketch's curves with their geometry, in sketch mm (ADR-0171 §7): `from` and `to` for
+ * anything with two ends (lines, arcs, splines), `center` and `radius` for circles and
+ * arcs (an ellipse gives its centre, `major` and `minor` points), `construction` when it
+ * is, and, for the sketch `add_sketch` just drew, the index of the input shape that drew
+ * each. Both `get_feature` and `add_sketch` answer them.
+ */
+function curvesOf(
+  sketch: SketchHandle,
+  feature: FeatureId,
+  shapeCurves?: readonly (readonly string[])[],
+) {
+  const { entities } = sketch.data;
+  const point = (id: string): [number, number] | undefined => {
+    const p = entities[id as SketchEntityId];
+    return p?.type === 'point' ? [round3(p.x), round3(p.y)] : undefined;
+  };
+  const shapeOf = new Map<string, number>();
+  for (const [index, curves] of (shapeCurves ?? []).entries()) {
+    for (const curve of curves) shapeOf.set(curve, index);
+  }
+  return Object.entries(entities).flatMap(([curve, entity]) => {
+    if (entity.type === 'point') return [];
+    const center = 'center' in entity ? point(entity.center) : undefined;
+    const start = 'start' in entity ? point(entity.start) : undefined;
+    const end = 'end' in entity ? point(entity.end) : undefined;
+    const ends =
+      entity.type === 'spline' && !entity.closed
+        ? { from: point(entity.points[0] ?? ''), to: point(entity.points.at(-1) ?? '') }
+        : { from: start, to: end };
+    const radius =
+      entity.type === 'circle'
+        ? entity.radius
+        : entity.type === 'arc' && center && start
+          ? Math.hypot(start[0] - center[0], start[1] - center[1])
+          : undefined;
+    return [
+      {
+        id: curve,
+        type: entity.type,
+        // What a revolve's axis or any curve input takes.
+        ref: { kind: 'sketchEntity', id: sketchEntityRefId(feature, curve as SketchEntityId) },
+        ...(shapeOf.has(curve) && { shape: shapeOf.get(curve) }),
+        ...(ends.from && { from: ends.from }),
+        ...(ends.to && { to: ends.to }),
+        ...(center && { center }),
+        ...(radius !== undefined && { radius: round3(radius) }),
+        ...(entity.type === 'ellipse' && {
+          major: point(entity.major),
+          minor: point(entity.minor),
+        }),
+        ...('construction' in entity && entity.construction && { construction: true }),
+      },
+    ];
+  });
+}
+
 function featureDetail(host: AgentHost, id: string) {
   const { doc } = host.store.getState();
   const feature = doc.features.find((f) => f.id === id);
@@ -314,17 +373,7 @@ function featureDetail(host: AgentHost, id: string) {
   };
   if (feature.type === 'sketch') {
     const sketch = Design.from(doc).feature(feature.id) as SketchHandle;
-    const curves = Object.entries(sketch.data.entities)
-      .filter(([, entity]) => entity.type !== 'point')
-      .map(([curve, entity]) => ({
-        id: curve,
-        type: entity.type,
-        // What a revolve's axis or any curve input takes.
-        ref: {
-          kind: 'sketchEntity',
-          id: sketchEntityRefId(feature.id, curve as SketchEntityId),
-        },
-      }));
+    const curves = curvesOf(sketch, feature.id);
     const frame = sketchFrame(host, feature.id, sketch.plane);
     return {
       ...base,
@@ -342,19 +391,33 @@ function featureDetail(host: AgentHost, id: string) {
   };
 }
 
+/** How long a screenshot waits for the 3D view to be drawn, and between tries (ms). */
+const DRAW_WAIT_MS = 5000;
+const DRAW_RETRY_MS = 200;
+
 async function screenshot(
+  ctx: AgentContext,
   host: AgentHost,
   size = 768,
   options?: SnapshotOptions,
 ): Promise<AgentReply> {
-  const png = await host.snapshot(size, options);
-  if (!png) {
-    return failure(
-      options?.bodies
-        ? 'None of those bodies is shown: get_bodies says which are visible.'
-        : "The 3D view isn't drawn yet: try again in a moment.",
+  if (options?.bodies) {
+    const { doc } = host.store.getState();
+    const model = host.model.getState();
+    const shown = bodyEntries(doc, model.bodies, model.origins).some(
+      (e) => options.bodies?.includes(e.id) && e.display !== 'hidden',
     );
+    if (!shown) return failure('None of those bodies is shown: get_bodies says which are visible.');
   }
+  // A null snapshot means the view isn't drawn yet (just opened, or a recompute): wait for it.
+  const wait = ctx.drawWaitMs ?? DRAW_WAIT_MS;
+  const retry = ctx.drawRetryMs ?? DRAW_RETRY_MS;
+  let png = await host.snapshot(size, options);
+  for (let waited = 0; !png && waited < wait; waited += retry) {
+    await new Promise((resolve) => setTimeout(resolve, retry));
+    png = await host.snapshot(size, options);
+  }
+  if (!png) return failure(`The 3D view still isn't drawn after ${wait / 1000} s: try again.`);
   const bytes = new Uint8Array(await png.arrayBuffer());
   let binary = '';
   for (let i = 0; i < bytes.length; i += 0x8000) {
@@ -898,21 +961,36 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
     if (!live) return failure("The model isn't computed: check get_design's problems first.");
     const { doc } = h.store.getState();
     const model = h.model.getState();
+    const entries = bodyEntries(doc, model.bodies, model.origins);
+    const hidden = bodies ? [] : entries.filter((e) => e.display === 'hidden').map((e) => e.id);
     const ids = bodies
       ? (resolveBodyRefs({ bodies }, live, doc) as { bodies: GeomRef[] }).bodies.map((b) => b.id)
-      : bodyEntries(doc, model.bodies, model.origins)
-          .filter((e) => e.display !== 'hidden')
-          .map((e) => e.id);
-    const found = await h.interference([...new Set(ids)]);
+      : entries.filter((e) => e.display !== 'hidden').map((e) => e.id);
+    const checked = [...new Set(ids)];
+    if (checked.length < 2) {
+      const only = entries.find((e) => e.id === checked[0]);
+      const left =
+        hidden.length > 0
+          ? ` Hidden: ${hidden.join(', ')}. Pass \`bodies\` to check hidden ones.`
+          : '';
+      return failure(
+        only
+          ? `Only one body to check (${only.id} ${only.meta.name}): interference needs two.${left}`
+          : `No body to check.${left}`,
+      );
+    }
+    const found = await h.interference(checked);
     const r = (v: readonly number[]) => v.map(round3);
-    return json(
-      found.map(({ a, b, volume, box }) => ({
+    return json({
+      checked,
+      ...(hidden.length > 0 && { hidden }),
+      interferences: found.map(({ a, b, volume, box }) => ({
         a,
         b,
         volume: round3(volume),
         box: { min: r(box.min), max: r(box.max) },
       })),
-    );
+    });
   },
   get_selection: (_input, _ctx, host) => json(need(host).session.getState().selection),
   screenshot: async ({ view, bodies, section, overlays, annotations, size }, ctx, host) => {
@@ -966,7 +1044,7 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
         }));
     }
     const plain = Object.keys(options).length === 0;
-    const shot = await screenshot(h, size, plain ? undefined : options);
+    const shot = await screenshot(ctx, h, size, plain ? undefined : options);
     if (!closed || shot.result.isError) return shot;
     const note = 'The drawing was open: it was finished first (back to the model).';
     return { result: { content: [...shot.result.content, { type: 'text', text: note }] } };
@@ -1082,6 +1160,7 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
           name: nameOf(h, id as FeatureId),
           ...(rolledBack(doc, index) && { rolledBack: true }),
           ...profilesOf(sketch, shapeCurves),
+          curves: curvesOf(sketch, id as FeatureId, shapeCurves),
         };
       },
       (summary) => {
@@ -1366,7 +1445,11 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
     }
     h.undo();
     await settled(h, ctx.settleMs);
-    return json({ undone: label, problems: timeline(h).filter((f) => f.status === 'error') });
+    return json({
+      undone: label,
+      revision: revisionOf(h.store),
+      problems: timeline(h).filter((f) => f.status === 'error'),
+    });
   },
   redo: async (_input, ctx, host) => {
     const h = need(host);
@@ -1377,23 +1460,44 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
     }
     h.redo();
     await settled(h, ctx.settleMs);
-    return json({ redone: label, problems: timeline(h).filter((f) => f.status === 'error') });
+    return json({
+      redone: label,
+      revision: revisionOf(h.store),
+      problems: timeline(h).filter((f) => f.status === 'error'),
+    });
   },
   save: async (_input, _ctx, host) => {
     await need(host).save();
     return text(`Saved ${need(host).store.getState().doc.name}.`);
   },
-  export: async ({ format }, ctx, host) => {
+  export: async ({ format, bodies }, ctx, host) => {
     const h = need(host);
     await ctx.exportTurn();
     await settled(h, ctx.settleMs);
-    const bytes = await h.exportModel(format as AgentExportFormat);
-    const design = h.store.getState().doc.name;
+    let ids: string[] | undefined;
+    if (bodies) {
+      const live = liveBodies(h);
+      if (!live) return failure("The model isn't computed: check get_design's problems first.");
+      const { doc } = h.store.getState();
+      ids = (resolveBodyRefs({ bodies }, live, doc) as { bodies: GeomRef[] }).bodies.map(
+        (b) => b.id,
+      );
+    }
+    const bytes = await h.exportModel(format as AgentExportFormat, ids);
+    const { doc } = h.store.getState();
+    const model = h.model.getState();
+    // The bodies written: those asked for, else the shown ones (all when none is); STEP takes solids only.
+    const written = exportedEntries(bodyEntries(doc, model.bodies, model.origins), ids)
+      .filter((e) => format !== 'step' || !e.mesh)
+      .map((e) => e.meta.name);
+    const named = written.length > 0 ? `: ${written.join(', ')}` : '';
     return {
       result: {
-        content: [{ type: 'text', text: `Exported ${design} as ${format.toUpperCase()}.` }],
+        content: [
+          { type: 'text', text: `Exported ${doc.name} as ${format.toUpperCase()}${named}.` },
+        ],
       },
-      file: { design, format: format as AgentExportFormat, bytes },
+      file: { design: doc.name, format: format as AgentExportFormat, bytes },
     };
   },
   // Main answers get_skill from the skill it serves; this is the web's fallback.
@@ -1419,11 +1523,22 @@ export async function runTool(
   if (needsDesign && !host) {
     return failure(NO_DESIGN);
   }
+  // What the person changed in the app since this agent's last call (ADR-0171 §4).
+  const note = host ? noteChanges(host.store) : undefined;
+  let reply: AgentReply;
   try {
-    return await (HANDLERS[tool] as Handler<ToolName>)(parsed.data as never, ctx, host);
+    reply = await (HANDLERS[tool] as Handler<ToolName>)(parsed.data as never, ctx, host);
   } catch (error) {
     const message = refusal(error);
-    if (message !== undefined) return failure(message);
-    return failure(error instanceof Error ? error.message : String(error));
+    reply = failure(message ?? (error instanceof Error ? error.message : String(error)));
   }
+  // `open_design` and `new_design` change the host: mark the one open now.
+  const now = ctx.host();
+  if (now) markSeen(now.store);
+  if (!note || now !== host) return reply;
+  const said = `Changed in the app since your last call: ${JSON.stringify(note)}. Read get_design before you rely on what you knew.`;
+  return {
+    ...reply,
+    result: { ...reply.result, content: [...reply.result.content, { type: 'text', text: said }] },
+  };
 }
