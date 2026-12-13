@@ -922,7 +922,7 @@ function bodyId(
   return resolved.body.id;
 }
 
-/** The input path of a `measure` item (built with `join`: the settings inventory reads `items.${` as a preference key). */
+/** The input path of a `measure` item (built with `join`, so the settings inventory never reads it as a preference key). */
 const itemPath = (...parts: (string | number)[]) => ['items', ...parts].join('.');
 
 /** One of `measure`'s items as the kernel's target, with the names its answer carries. */
