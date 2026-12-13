@@ -101,7 +101,22 @@ restore the camera: core's `saveView`/`updateView`/`removeView` commands over
 `size` for orthographic only; the conversion is `viewport/namedView.ts`), the
 nav bar's Named views menu and the browser's rows restore, update, rename and
 delete (one undo step; restoring is view state, never a command); a view may
-keep a section (ADR-0045's amendment of 2026-11-06). ADR-0009 (P0-08) set storage (`packages/storage`):
+keep a section (ADR-0045's amendment of 2026-11-06). **Orbit and zoom about the surface
+under the pointer (ADR-0008's amendment, 2026-12-13):** `orbit(view, yaw, pitch, pivot?)`
+swings the target around the pivot (the pivot keeps its screen place and depth) and
+`zoomAt(…, anchor?)` scales the target's offset from the anchor. A zoom's anchor is the body
+surface under the pointer (the store's `surfaceAt` hook, `surfacePoint` in `selection/pick.ts`:
+BVH ray on the drawn bodies, a section's kept faces and its cap; faces count in wireframe),
+taken at every wheel event; over empty space the target plane, never the pivot, and while a
+sketch is open always the target plane (`surfaceAt` answers nothing: the sketch's plane is
+what is worked on, `gridStep` follows the size, and e2e maps sketch millimetres through
+it). An orbit's
+pivot is the `pivotAt` hook (`orbitPivot`), taken once at the press: the surface under the
+pointer, else the surface on the view's middle line (where the target shows), else that
+line's point nearest the centre of the bodies' box; without bodies the target, so a blank or
+sketch-only design is unchanged. The ViewCube's drag and the 3D mouse keep the target; never
+move the target to the pivot at the press (the view would jump). A new orbit or zoom gesture
+takes its pivot the same way. ADR-0009 (P0-08) set storage (`packages/storage`):
 `ProjectStore` over an IndexedDB index and OPFS files, `.extrudo` zips through
 core's migrations; in the web app, an async `webPlatform()` with projects,
 persistent storage and file download/pick, autosave (`project/autosave.ts`;

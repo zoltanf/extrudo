@@ -1,8 +1,17 @@
 import type { BodyId } from '@extrudo/core';
 import { describe, expect, it } from 'vitest';
 import type { SectionClip } from '../section/clip';
+import { viewRay } from '../viewport/camera';
 import { DEFAULT_FILTER, type SelectionFilter } from './filter';
-import { type PickScene, pickBox, pickStack, pickTop, projectPoint } from './pick';
+import {
+  orbitPivot,
+  type PickScene,
+  pickBox,
+  pickStack,
+  pickTop,
+  projectPoint,
+  surfacePoint,
+} from './pick';
 import { boxMesh, cameraFrom, topViewPx } from './testing';
 
 /**
@@ -164,5 +173,117 @@ describe('picking under a section', () => {
       expect(left?.occluded).toBe(true);
       expect(pickTop(corner, iso, at([0, 7, 1]), DEFAULT_FILTER)).toBeUndefined();
     });
+  });
+});
+
+describe('the surface under the pointer', () => {
+  const close = (actual: readonly number[] | undefined, expected: readonly number[]) => {
+    expect(actual).toBeDefined();
+    expected.forEach((c, i) => {
+      expect(actual?.[i]).toBeCloseTo(c, 6);
+    });
+  };
+
+  it('is the nearest face point, in both projections, and nothing over empty space', () => {
+    close(surfacePoint(plain, iso, at([7, 4, 10])), [7, 4, 10]);
+    const ortho = { ...iso, projection: 'orthographic' as const };
+    close(surfacePoint(plain, ortho, at([5, 0, 2], ortho)), [5, 0, 2]);
+    expect(surfacePoint(plain, iso, at([30, 5, 5]))).toBeUndefined();
+    expect(surfacePoint(plain, { ...iso, width: 0 }, [0, 0])).toBeUndefined();
+  });
+
+  it('counts faces in wireframe and takes the nearest of several bodies', () => {
+    const behind = boxMesh([-20, 20, -20], [-10, 30, -10]);
+    const two: PickScene = {
+      bodies: [
+        { id: 'far' as BodyId, mesh: behind },
+        { id: B, mesh: cube },
+      ],
+      sketches: [],
+      occluding: false,
+    };
+    close(surfacePoint(two, iso, at([7, 4, 10])), [7, 4, 10]);
+  });
+
+  it('under a section, is the cap on the cut or the face the section keeps', () => {
+    // The ray to the removed top face meets the cut plane z = 5 inside the cube: the cap.
+    const p = surfacePoint(cut(removeAbove), iso, at([7, 4, 10]));
+    expect(p?.[2]).toBeCloseTo(5, 6);
+    // Along the view direction (1, −1, 1)/√3 from the top-face point, 5 mm lower.
+    close(p, [2, 9, 5]);
+    // The front face's kept lower half.
+    close(surfacePoint(cut(removeAbove), iso, at([5, 0, 2])), [5, 0, 2]);
+  });
+});
+
+describe("an orbit's pivot", () => {
+  const close = (actual: readonly number[] | undefined, expected: readonly number[]) => {
+    expect(actual).toBeDefined();
+    expected.forEach((c, i) => {
+      expect(actual?.[i]).toBeCloseTo(c, 6);
+    });
+  };
+  const persp = { ...iso, projection: 'perspective' as const };
+  /** A pointer over empty space: the view's top-left corner. */
+  const corner: [number, number] = [2, 2];
+
+  it('is the surface under the pointer', () => {
+    close(orbitPivot(plain, persp, at([7, 4, 10], persp)), [7, 4, 10]);
+  });
+
+  it('over empty space, is the surface in the middle of the view', () => {
+    // The iso view looks at the cube's centre along (−1, 1, −1): it meets the cube first at
+    // the corner (10, 0, 10), whatever the depth of the target.
+    for (const target of [
+      [5, 5, 5],
+      [-15, 25, -15],
+      [25, -15, 25],
+    ] as const) {
+      for (const projection of ['perspective', 'orthographic'] as const) {
+        const camera = { ...iso, projection, view: { ...iso.view, target } };
+        expect(surfacePoint(plain, camera, corner)).toBeUndefined();
+        close(orbitPivot(plain, camera, corner), [10, 0, 10]);
+      }
+    }
+  });
+
+  it('with a shifted view, the middle is where the target shows', () => {
+    const shifted = { ...persp, view: { ...persp.view, shift: 0.3 } };
+    close(orbitPivot(plain, shifted, corner), [10, 0, 10]);
+  });
+
+  it("with nothing in the middle either, is the middle line's point nearest the bodies' centre", () => {
+    // Looking past the cube: the target is 40 mm to the side and far behind it.
+    const centre = [5, 5, 5];
+    for (const projection of ['perspective', 'orthographic'] as const) {
+      const camera = { ...iso, projection, view: { ...iso.view, target: [5, 45, 5] as const } };
+      const pivot = orbitPivot(plain, camera, corner);
+      const ray = viewRay(camera.view, projection, camera.width / camera.height, [0, 0]);
+      // On the middle line…
+      const rel = pivot?.map((c, i) => c - ray.origin.getComponent(i)) ?? [];
+      const t = rel.reduce((sum, c, i) => sum + c * ray.direction.getComponent(i), 0);
+      close(
+        pivot,
+        [0, 1, 2].map((i) => ray.origin.getComponent(i) + t * ray.direction.getComponent(i)),
+      );
+      // …where it passes nearest the cube's centre: at its depth, not the target's.
+      const off = pivot?.map((c, i) => c - (centre[i] ?? 0)) ?? [];
+      expect(off.reduce((sum, c, i) => sum + c * ray.direction.getComponent(i), 0)).toBeCloseTo(
+        0,
+        6,
+      );
+      expect(
+        Math.hypot(...(pivot?.map((c, i) => c - (camera.view.target[i] ?? 0)) ?? [])),
+      ).toBeGreaterThan(5);
+    }
+  });
+
+  it('is nothing without bodies or with them behind the perspective camera', () => {
+    const empty: PickScene = { bodies: [], sketches: [], occluding: true };
+    expect(orbitPivot(empty, persp, corner)).toBeUndefined();
+    // The camera sits past the cube on its middle line, looking away from it.
+    const away = { ...persp, view: { ...persp.view, target: [-195, 205, -195] as const } };
+    expect(orbitPivot(plain, away, corner)).toBeUndefined();
+    expect(orbitPivot(plain, { ...persp, height: 0 }, corner)).toBeUndefined();
   });
 });

@@ -58,6 +58,7 @@ import { combineFilters } from '../selection/filter';
 import { itemLabel, type LabelContext, selectionKey } from '../selection/items';
 import {
   occludedPoints,
+  orbitPivot,
   type PickAxis,
   type PickCamera,
   type PickHit,
@@ -65,6 +66,7 @@ import {
   pickBox,
   pickStack,
   pickTop,
+  surfacePoint,
   warmPickIndex,
 } from '../selection/pick';
 import { autoProjectSnap } from '../sketch/autoProject';
@@ -559,6 +561,34 @@ export function Viewport({
     });
     return () => viewport.getState().setOccluded(undefined);
   }, [viewport, bodies, sectionClip, posed, drawnStyle]);
+  // What navigation zooms onto and turns about (ADR-0008's amendment of 2026-12-13): the
+  // bodies as drawn and a section's cut. An open sketch keeps the zoom on the target plane:
+  // its plane is what is worked on, and the grid's step follows the view's size.
+  useEffect(() => {
+    const ask =
+      (find: typeof surfacePoint, inSketch: boolean) =>
+      (x: number, y: number, { width, height }: { width: number; height: number }) => {
+        const { view, projection } = viewport.getState();
+        const { bodies, meta, posed, clip, sketches } = sceneRef.current;
+        if (!inSketch && sketches.some((s) => s.active)) return undefined;
+        return find(
+          {
+            bodies: pickableBodies(bodies, meta, posed),
+            sketches: [],
+            occluding: true,
+            ...(clip && { clip }),
+          },
+          { view, projection, width, height },
+          [x, y],
+        );
+      };
+    viewport.getState().setSurfaceAt(ask(surfacePoint, false));
+    viewport.getState().setPivotAt(ask(orbitPivot, true));
+    return () => {
+      viewport.getState().setSurfaceAt(undefined);
+      viewport.getState().setPivotAt(undefined);
+    };
+  }, [viewport]);
   // Auto-project (P6-07): the body edge or vertex under the pointer, or a face
   // centre near it (issue #140), while a tool runs. Off, the view offers
   // nothing and the tool never sees one. ADR-0125 adds an earlier sketch's
@@ -1934,6 +1964,8 @@ function useNavigation(
           x: number;
           y: number;
           ndc: [number, number];
+          /** An orbit's pivot (`pivotAt`), a zoom drag's fixed point (`surfaceAt`), from the press. */
+          anchor: Vec3 | undefined;
           id: number;
           button: number;
         }
@@ -1946,6 +1978,20 @@ function useNavigation(
     const ndcOf = (e: { clientX: number; clientY: number }): [number, number] => {
       const r = view.getBoundingClientRect();
       return [((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2];
+    };
+
+    /**
+     * What a zoom at the pointer closes in on (the body surface under it, if any) or an orbit
+     * from there turns about (ADR-0008's amendment of 2026-12-13).
+     */
+    const anchorOf = (
+      e: { clientX: number; clientY: number },
+      ask: 'surfaceAt' | 'pivotAt',
+    ): Vec3 | undefined => {
+      const r = view.getBoundingClientRect();
+      return viewport
+        .getState()
+        [ask]?.(e.clientX - r.left, e.clientY - r.top, { width: r.width, height: r.height });
     };
 
     const onPointerDown = (e: PointerEvent) => {
@@ -1972,6 +2018,8 @@ function useNavigation(
         x: e.clientX,
         y: e.clientY,
         ndc: ndcOf(e),
+        anchor:
+          action === 'pan' ? undefined : anchorOf(e, action === 'orbit' ? 'pivotAt' : 'surfaceAt'),
         id: e.pointerId,
         button: e.button,
       };
@@ -1993,9 +2041,10 @@ function useNavigation(
       if (dx === 0 && dy === 0) return;
       const { view: current, aspect, setView } = viewport.getState();
       const height = el.clientHeight;
-      if (drag.action === 'orbit') setView(orbit(current, -dx * ORBIT_RATE, -dy * ORBIT_RATE));
+      if (drag.action === 'orbit')
+        setView(orbit(current, -dx * ORBIT_RATE, -dy * ORBIT_RATE, drag.anchor));
       else if (drag.action === 'pan') setView(pan(current, dx, dy, height));
-      else setView(zoomAt(current, dragZoomFactor(dy), drag.ndc, aspect));
+      else setView(zoomAt(current, dragZoomFactor(dy), drag.ndc, aspect, drag.anchor));
     };
 
     const onPointerUp = (e: PointerEvent) => {
@@ -2010,7 +2059,8 @@ function useNavigation(
       e.preventDefault();
       const { view: current, aspect, preset, setView } = viewport.getState();
       const result = wheelAction(preset, e);
-      if (result.action === 'zoom') setView(zoomAt(current, result.factor, ndcOf(e), aspect));
+      if (result.action === 'zoom')
+        setView(zoomAt(current, result.factor, ndcOf(e), aspect, anchorOf(e, 'surfaceAt')));
       else setView(pan(current, result.dx, result.dy, view.clientHeight));
     };
 

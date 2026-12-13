@@ -6,6 +6,7 @@ import {
   openProject,
   pickPreset,
   pickTool,
+  projector,
   sketchOnXY,
 } from './helpers';
 
@@ -196,6 +197,111 @@ test('Spindle mouse: middle-drag orbits, right-drag pans, left-drag does neither
   await page.mouse.up({ button: 'right' });
   await page.keyboard.up('Shift');
   await expect(viewport).not.toHaveAttribute('data-camera-direction', orbited);
+});
+
+test('with a body, the wheel zooms onto the surface under the pointer and an orbit turns about it, or about the middle of the view', async ({
+  page,
+}) => {
+  // ADR-0008's amendment of 2026-12-13. The debug page's test part, in perspective.
+  await page.goto('./#/debug/kernel');
+  await expect(page.getByRole('status', { name: 'Kernel status' })).toContainText('ready', {
+    timeout: 15_000,
+  });
+  const viewport = page.getByRole('region', { name: 'Viewport' });
+  await page.getByRole('button', { name: 'Render test part' }).click();
+  await expect(page.getByTestId('part-summary')).toContainText('Valid solid');
+  const camera = async () =>
+    `${await attr(viewport, 'data-camera-size')} ${await attr(viewport, 'data-camera-target')} ${await attr(viewport, 'data-camera-direction')}`;
+  /** Waits until the camera has stopped moving (the fit, a wheel's several events). */
+  const settled = async () => {
+    let last = '';
+    await expect
+      .poll(async () => {
+        const now = await camera();
+        const still = now === last;
+        last = now;
+        return still;
+      })
+      .toBe(true);
+  };
+  await page.waitForTimeout(400);
+  await settled();
+  await expect(viewport).toHaveAttribute('data-camera-projection', 'perspective');
+
+  // A point of the part's top face: off the target plane, nearer the camera.
+  const top = [10, 7, 20] as const;
+  const gap = (t: number[]) =>
+    Math.hypot((t[0] ?? 0) - top[0], (t[1] ?? 0) - top[1], (t[2] ?? 0) - top[2]);
+  const p = (await projector(viewport))(top);
+  await page.mouse.move(p.x, p.y);
+
+  // The wheel: the face point stays under the pointer, and the target comes towards it by
+  // the zoom factor (on the target plane's point it would keep its depth).
+  const [size = 0] = await numbers(viewport, 'data-camera-size');
+  const before = await numbers(viewport, 'data-camera-target');
+  await page.mouse.wheel(0, -300);
+  await expect
+    .poll(async () => (await numbers(viewport, 'data-camera-size'))[0])
+    .toBeLessThan(size);
+  await settled();
+  const [zoomedSize = 0] = await numbers(viewport, 'data-camera-size');
+  const target = await numbers(viewport, 'data-camera-target');
+  const zoomed = (await projector(viewport))(top);
+  expect(Math.hypot(zoomed.x - p.x, zoomed.y - p.y)).toBeLessThan(1.5);
+  expect(gap(target)).toBeCloseTo((gap(before) * zoomedSize) / size, 1);
+
+  // An orbit from there (Spindle: middle-drag): the point stays where it shows, and the
+  // target swings around it, as far from it as before.
+  const direction = await attr(viewport, 'data-camera-direction');
+  await page.mouse.down({ button: 'middle' });
+  await page.mouse.move(p.x + 140, p.y + 50, { steps: 6 });
+  await page.mouse.up({ button: 'middle' });
+  await expect(viewport).not.toHaveAttribute('data-camera-direction', direction);
+  const swung = await numbers(viewport, 'data-camera-target');
+  const turned = (await projector(viewport))(top);
+  expect(Math.hypot(turned.x - p.x, turned.y - p.y)).toBeLessThan(1.5);
+  expect(swung).not.toEqual(target);
+  expect(gap(swung)).toBeCloseTo(gap(target), 1);
+
+  // An orbit that starts beside the part turns about what is in the middle of the view. Fit,
+  // then a wheel step out in the middle tells which surface point is there: the zoom's fixed
+  // point, (t1 − f·t0) / (1 − f) for targets t0, t1 and the size ratio f.
+  await page.keyboard.press('F6');
+  await settled();
+  const box = await viewport.boundingBox();
+  if (!box) throw new Error('no viewport');
+  const [shift = 0] = await numbers(viewport, 'data-camera-shift');
+  const middle = { x: box.x + ((shift + 1) / 2) * box.width, y: box.y + box.height / 2 };
+  const [s0 = 0] = await numbers(viewport, 'data-camera-size');
+  const t0 = await numbers(viewport, 'data-camera-target');
+  await page.mouse.move(middle.x, middle.y);
+  await page.mouse.wheel(0, 300);
+  await expect
+    .poll(async () => (await numbers(viewport, 'data-camera-size'))[0])
+    .toBeGreaterThan(s0);
+  await settled();
+  const [s1 = 0] = await numbers(viewport, 'data-camera-size');
+  const t1 = await numbers(viewport, 'data-camera-target');
+  const f = s1 / s0;
+  const surface = [0, 1, 2].map((i) => ((t1[i] ?? 0) - f * (t0[i] ?? 0)) / (1 - f)) as [
+    number,
+    number,
+    number,
+  ];
+  // The wheel met the part there: its fixed point is off the target plane.
+  expect(Math.hypot(...surface.map((c, i) => c - (t0[i] ?? 0)))).toBeGreaterThan(0.5);
+  const shown = (await projector(viewport))(surface);
+  expect(Math.hypot(shown.x - middle.x, shown.y - middle.y)).toBeLessThan(1.5);
+
+  const before2 = await attr(viewport, 'data-camera-direction');
+  await page.mouse.move(box.x + 60, box.y + 60);
+  await page.mouse.down({ button: 'middle' });
+  await page.mouse.move(box.x + 200, box.y + 130, { steps: 6 });
+  await page.mouse.up({ button: 'middle' });
+  await expect(viewport).not.toHaveAttribute('data-camera-direction', before2);
+  const kept = (await projector(viewport))(surface);
+  expect(Math.hypot(kept.x - middle.x, kept.y - middle.y)).toBeLessThan(1.5);
+  expect(await numbers(viewport, 'data-camera-target')).not.toEqual(t1);
 });
 
 test('Glide mouse: middle-drag pans, Shift+middle-drag orbits, the wheel zooms, F6 fits', async ({
