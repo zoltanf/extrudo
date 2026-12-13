@@ -1519,3 +1519,247 @@ describe('agent tools, round two: answers that say more (ADR-0171 §4-6)', () =>
     expect(asked).toBe(0);
   });
 });
+
+describe('edit_sketch and freedom (ADR-0171 slice 3)', () => {
+  /** A sketch with a rectangle (width dimensioned), a circle and a spline, and its ids. */
+  function drawn() {
+    const d = Design.create({ name: 'Edit' });
+    let ids = { lines: [] as string[], circle: '', spline: '', width: '' };
+    const sketch = d.sketch(d.origin.xy, (k) => {
+      const r = k.rectangle([0, 0], [40, 20]);
+      const c = k.circle([10, 10], 2);
+      const s = k.spline([
+        [50, 0],
+        [60, 10],
+        [70, 0],
+      ]);
+      const width = k.dimension(r.bottom, '40 mm');
+      ids = { lines: r.edges.map((e) => e.id), circle: c.id, spline: s.id, width: width.id };
+    });
+    const { host, store, applied } = fakeHost(d.toJSON(), 'p1');
+    const call = (args: Record<string, unknown>) =>
+      runTool('edit_sketch', { id: sketch.id, ...args }, context(host));
+    const data = () =>
+      (
+        store.getState().doc.features.find((f) => f.id === sketch.id)?.inputs.sketch as
+          | { sketch: SketchData }
+          | undefined
+      )?.sketch as SketchData;
+    return { host, store, applied, call, data, sketch: sketch.id, ids };
+  }
+
+  /** Every refusal changes nothing: the document is the same object afterwards. */
+  async function refuses(
+    fixture: ReturnType<typeof drawn>,
+    args: Record<string, unknown>,
+    message: string,
+  ) {
+    const before = fixture.store.getState().doc;
+    const reply = await fixture.call(args);
+    expect(reply.result.isError).toBe(true);
+    expect(textOf(reply)).toBe(message);
+    expect(fixture.store.getState().doc).toBe(before);
+  }
+
+  it('refuses what is no sketch, an empty edit and a sketch open in the app', async () => {
+    const f = drawn();
+    const { host } = f;
+    expect(textOf(await runTool('edit_sketch', { id: 'nope', add: [] }, context(host)))).toBe(
+      'There is no feature "nope".',
+    );
+    await refuses(f, {}, 'Give remove, set, dimensions or add.');
+    host.openSketch = () => ({ id: f.sketch, frame: {} }) as never;
+    await refuses(
+      f,
+      { remove: [f.ids.circle] },
+      'Sketch1 is open in the app: finish the sketch there first.',
+    );
+  });
+
+  it('refuses ids, curves and keys it does not have, with their paths', async () => {
+    const f = drawn();
+    await refuses(
+      f,
+      { remove: [f.ids.circle, 'nope'] },
+      'remove.1: The sketch has no curve or dimension "nope".',
+    );
+    await refuses(
+      f,
+      { set: [{ curve: 'nope', to: [1, 1] }] },
+      'set.0.curve: The sketch has no curve "nope".',
+    );
+    await refuses(
+      f,
+      { set: [{ curve: f.ids.lines[0], radius: 3 }] },
+      'set.0.radius: A line has no radius.',
+    );
+    await refuses(
+      f,
+      { set: [{ curve: f.ids.circle, from: [1, 1] }] },
+      'set.0.from: A circle has no from.',
+    );
+    await refuses(
+      f,
+      { set: [{ curve: f.ids.spline, from: [1, 1] }] },
+      "set.0.curve: A spline can't be set: remove it and add it again.",
+    );
+    await refuses(
+      f,
+      { dimensions: [{ id: 'nope', expression: '3 mm' }] },
+      'dimensions.0.id: The sketch has no dimension "nope".',
+    );
+    const bad = await f.call({ dimensions: [{ id: f.ids.width, expression: 'nope_param' }] });
+    expect(textOf(bad)).toMatch(/^dimensions\.0\.expression: /);
+    const badAdd = await f.call({
+      add: [{ shape: 'circle', center: [0, 0], diameter: 'nope_param' }],
+    });
+    expect(textOf(badAdd)).toMatch(/^add\.0\.diameter: /);
+    // A later part's refusal undoes the earlier parts too: the cancelled step leaves an
+    // equal document (the history replays its inverse) and no undo step.
+    const before = f.store.getState().doc;
+    const late = await f.call({
+      remove: [f.ids.circle],
+      dimensions: [{ id: 'nope', expression: '3 mm' }],
+    });
+    expect(textOf(late)).toBe('dimensions.0.id: The sketch has no dimension "nope".');
+    expect(f.store.getState().doc).toEqual(before);
+    expect(f.store.getState().canUndo).toBe(false);
+  });
+
+  it('refuses a projected curve', async () => {
+    const f = drawn();
+    const doc = f.store.getState().doc;
+    const sketch = doc.features.find((x) => x.id === f.sketch);
+    const input = sketch?.inputs.sketch as { kind: 'sketchData'; sketch: SketchData };
+    const projected = {
+      ...doc,
+      features: doc.features.map((x) =>
+        x.id === f.sketch
+          ? {
+              ...x,
+              inputs: {
+                ...x.inputs,
+                sketch: {
+                  ...input,
+                  sketch: {
+                    ...input.sketch,
+                    projections: { pr1: { curves: { e1: f.ids.lines[0] } } },
+                  },
+                },
+              },
+            }
+          : x,
+      ),
+    } as ExtrudoDocument;
+    f.store.setState({ doc: projected });
+    await refuses(
+      f,
+      { set: [{ curve: f.ids.lines[0], to: [45, 0] }] },
+      `set.0.curve: ${f.ids.lines[0]} is projected from the model and follows it.`,
+    );
+  });
+
+  it('refuses moves the constraints refuse, unless the sketch did not solve before', async () => {
+    const f = drawn();
+    const status = { dof: 0, entities: {}, over: [] };
+    f.host.solveSketch = (_feature, data) => ({
+      ok: data === undefined,
+      points: {},
+      radii: {},
+      status,
+    });
+    await refuses(
+      f,
+      { set: [{ curve: f.ids.lines[0], to: [45, 0] }] },
+      "Sketch1 can't take those moves: its constraints and dimensions don't solve with them.",
+    );
+    // Stored sketch doesn't solve either: the moves go in as given.
+    f.host.solveSketch = () => ({ ok: false, points: {}, radii: {}, status });
+    const reply = jsonOf(await f.call({ set: [{ curve: f.ids.lines[0], to: [45, 1] }] }));
+    expect(reply.result.unmet).toBeUndefined();
+    const bottom = f.data().entities[f.ids.lines[0] as never] as { end: string };
+    expect(f.data().entities[bottom.end as never]).toMatchObject({ x: 45, y: 1 });
+  });
+
+  it('moves joined points along with a curve and keeps its ids (no solver)', async () => {
+    const f = drawn();
+    const [bottom, right] = f.ids.lines.map(
+      (id) => f.data().entities[id as never] as { start: string; end: string },
+    );
+    const reply = jsonOf(
+      await f.call({
+        set: [
+          { curve: f.ids.lines[0], to: [50, 0] },
+          { curve: f.ids.circle, center: [12, 11], radius: 3 },
+        ],
+      }),
+    );
+    expect(reply.done).toBe('Agent: Edit Sketch1');
+    expect(f.data().entities[bottom?.end as never]).toMatchObject({ x: 50, y: 0 });
+    // The right side's start is joined to that corner: it came along.
+    expect(f.data().entities[right?.start as never]).toMatchObject({ x: 50, y: 0 });
+    expect(f.data().entities[f.ids.circle as never]).toMatchObject({ radius: 3 });
+    expect(reply.result.curves.map((c: { id: string }) => c.id)).toEqual(
+      Object.keys(f.data().entities).filter(
+        (id) => f.data().entities[id as never]?.type !== 'point',
+      ),
+    );
+    expect(f.store.getState().undoLabel).toBe('Agent: Edit Sketch1');
+  });
+
+  it('runs remove, set, dimensions, add in that order, each through apply', async () => {
+    const f = drawn();
+    const reply = jsonOf(
+      await f.call({
+        add: [{ shape: 'circle', center: [30, 10], diameter: '5 mm' }],
+        dimensions: [{ id: f.ids.width, expression: '45 mm' }],
+        set: [{ curve: f.ids.lines[1], from: [40, 0], to: [40, 25] }],
+        remove: [f.ids.circle],
+      }),
+    );
+    expect(reply.result.isError).toBeUndefined();
+    expect(f.applied).toEqual(['Delete', 'Solve sketch', 'Edit dimension', 'Draw']);
+    const added = reply.result.curves.filter((c: { shape?: number }) => c.shape === 0);
+    expect(added).toHaveLength(1);
+    expect(added[0].id).not.toBe(f.ids.circle);
+    expect(f.data().entities[f.ids.circle as never]).toBeUndefined();
+    expect(reply.result.dimensions.map((d: { expression: string }) => d.expression)).toEqual([
+      '45 mm',
+      '5 mm',
+    ]);
+    // The new diameter got the next model parameter name.
+    expect(reply.result.dimensions[1].parameter).toMatch(/^d\d+$/);
+    // One undo step.
+    expect(f.store.getState().undoLabel).toBe('Agent: Edit Sketch1');
+  });
+
+  it('answers freedom from the host solve, and leaves it out without a solver', async () => {
+    const f = drawn();
+    expect(
+      jsonOf(await runTool('get_feature', { id: f.sketch }, context(f.host))),
+    ).not.toHaveProperty('freedom');
+    const bottom = f.data().entities[f.ids.lines[0] as never] as { start: string };
+    f.host.solveSketch = () => ({
+      ok: true,
+      points: {},
+      radii: {},
+      // The bottom line through a free point, the circle itself, a conflict.
+      status: {
+        dof: 5,
+        entities: { [bottom.start]: 'free', [f.ids.circle]: 'free' },
+        over: ['k1'],
+      },
+    });
+    const feature = jsonOf(await runTool('get_feature', { id: f.sketch }, context(f.host)));
+    expect(feature.freedom).toEqual({ dof: 5, free: [f.ids.lines[0], f.ids.circle], over: ['k1'] });
+    expect(feature.dimensions).toEqual([
+      { id: f.ids.width, parameter: 'd1', expression: '40 mm', value: 40, on: [f.ids.lines[0]] },
+    ]);
+  });
+
+  it('names edit_sketch when edit_feature is asked to change a sketch', async () => {
+    const f = drawn();
+    const reply = await runTool('edit_feature', { id: f.sketch, inputs: {} }, context(f.host));
+    expect(textOf(reply)).toBe('Use edit_sketch to change a sketch.');
+  });
+});

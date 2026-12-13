@@ -623,7 +623,7 @@ describe('the agent tools on the real kernel', { timeout: 60_000 }, () => {
   });
 });
 
-describe('what of a sketch is still free, on the real solver and kernel (ADR-0171 slice 3)', {
+describe('editing a sketch on the real solver and kernel (ADR-0171 slice 3)', {
   timeout: 60_000,
 }, () => {
   type Curve = { id: string; type: string; from?: number[]; to?: number[]; shape?: number };
@@ -634,6 +634,13 @@ describe('what of a sketch is still free, on the real solver and kernel (ADR-017
     value: number;
     on: string[];
   };
+  const sketchData = (
+    doc: { features: { id: string; inputs: Record<string, unknown> }[] },
+    id: string,
+  ) =>
+    (doc.features.find((f) => f.id === id)?.inputs.sketch as { sketch: unknown } | undefined)
+      ?.sketch;
+
   it('says what is still free: plain numbers leave curves free, expressions pin them', async () => {
     const { call, dispose } = await open();
     const plain = jsonOf(
@@ -661,6 +668,212 @@ describe('what of a sketch is still free, on the real solver and kernel (ADR-017
     expect(pinned.freedom).toEqual({ dof: 0 });
     // get_feature says the same.
     expect(jsonOf(await call('get_feature', { id: pinned.id })).freedom).toEqual({ dof: 0 });
+    dispose();
+  });
+
+  it('moves a corner with set: the joined line follows, ids and the extrude stay', async () => {
+    const { call, dispose } = await open();
+    const sketch = jsonOf(
+      await call('add_sketch', {
+        plane: 'xy',
+        shapes: [{ shape: 'rectangle', from: [0, 0], to: [40, 20] }],
+      }),
+    ).result;
+    const [bottom, right, top] = sketch.curves as Curve[];
+    const extrude = jsonOf(
+      await call('add_feature', {
+        type: 'extrude',
+        inputs: { profiles: sketch.profiles, distance: '5 mm' },
+      }),
+    );
+    expect(extrude.problems).toEqual([]);
+    const edited = jsonOf(
+      await call('edit_sketch', {
+        id: sketch.id,
+        set: [
+          { curve: bottom?.id, to: [50, 0] },
+          { curve: top?.id, from: [50, 20] },
+        ],
+      }),
+    );
+    expect(edited.problems).toEqual([]);
+    const curves = edited.result.curves as Curve[];
+    expect(curves.map((c) => c.id)).toEqual(sketch.curves.map((c: Curve) => c.id));
+    const byId = new Map(curves.map((c) => [c.id, c]));
+    expect(byId.get(bottom?.id as string)?.to).toEqual([50, 0]);
+    // The right side's ends were joined to the corners: they came along.
+    expect(byId.get(right?.id as string)).toMatchObject({ from: [50, 0], to: [50, 20] });
+    expect(edited.result.unmet).toBeUndefined();
+    expect(edited.result.profiles).toEqual(sketch.profiles);
+    expect(jsonOf(await call('get_bodies'))[0].volume).toBeCloseTo(50 * 20 * 5, 3);
+    dispose();
+  });
+
+  it('lets a dimension take a move back, and says so in unmet', async () => {
+    const { call, dispose } = await open();
+    await call('set_parameters', {
+      parameters: [
+        { name: 'x0', expression: '0 mm' },
+        { name: 'y0', expression: '0 mm' },
+      ],
+    });
+    const sketch = jsonOf(
+      await call('add_sketch', {
+        plane: 'xy',
+        shapes: [
+          {
+            shape: 'rectangle',
+            from: ['x0', 'y0'],
+            to: [40, 20],
+            width: '40 mm',
+            height: '20 mm',
+          },
+        ],
+      }),
+    ).result;
+    expect(sketch.freedom).toEqual({ dof: 0 });
+    const right = (sketch.curves as Curve[])[1];
+    const edited = jsonOf(
+      await call('edit_sketch', {
+        id: sketch.id,
+        set: [{ curve: right?.id, from: [50, 0], to: [50, 20] }],
+      }),
+    );
+    expect(edited.result.unmet).toEqual([0]);
+    const after = (edited.result.curves as Curve[]).find((c) => c.id === right?.id);
+    expect(after).toMatchObject({ from: [40, 0], to: [40, 20] });
+    dispose();
+  });
+
+  it('gives a dimension a new expression, and the body follows', async () => {
+    const { call, dispose } = await open();
+    const sketch = jsonOf(
+      await call('add_sketch', {
+        plane: 'xy',
+        shapes: [{ shape: 'rectangle', from: [0, 0], to: [40, 20], width: '40 mm' }],
+      }),
+    ).result;
+    await call('add_feature', {
+      type: 'extrude',
+      inputs: { profiles: sketch.profiles, distance: '5 mm' },
+    });
+    expect(jsonOf(await call('get_bodies'))[0].volume).toBeCloseTo(40 * 20 * 5, 3);
+    const [width] = jsonOf(await call('get_feature', { id: sketch.id })).dimensions as Dimension[];
+    expect(width).toMatchObject({ expression: '40 mm', value: 40 });
+    const edited = jsonOf(
+      await call('edit_sketch', {
+        id: sketch.id,
+        dimensions: [{ id: width?.id, expression: '55 mm' }],
+      }),
+    );
+    expect(edited.problems).toEqual([]);
+    expect(edited.result.dimensions[0]).toMatchObject({ expression: '55 mm', value: 55 });
+    expect(jsonOf(await call('get_bodies'))[0].volume).toBeCloseTo(55 * 20 * 5, 3);
+    dispose();
+  });
+
+  it('removes a hole, and refuses a dimension another expression uses', async () => {
+    const { call, store, dispose } = await open();
+    const sketch = jsonOf(
+      await call('add_sketch', {
+        plane: 'xy',
+        shapes: [
+          { shape: 'rectangle', from: [0, 0], to: [40, 20], width: '40 mm' },
+          { shape: 'circle', center: [20, 10], diameter: 6 },
+        ],
+      }),
+    ).result;
+    const outer = sketch.regions.find((r: { holes: string[][] }) => r.holes.length === 1);
+    expect(outer).toBeDefined();
+    const circle = (sketch.curves as Curve[]).find((c) => c.type === 'circle');
+    const edited = jsonOf(await call('edit_sketch', { id: sketch.id, remove: [circle?.id] }));
+    expect(edited.result.regions).toHaveLength(1);
+    expect(edited.result.regions[0].holes).toEqual([]);
+    expect(edited.result.curves.map((c: Curve) => c.type)).not.toContain('circle');
+
+    const [width] = edited.result.dimensions as Dimension[];
+    await call('set_parameter', { name: 'twice', expression: `${width?.parameter} * 2` });
+    const before = store.getState().doc;
+    const refused = await call('edit_sketch', { id: sketch.id, remove: [width?.id] });
+    expect(refused.result.isError).toBe(true);
+    expect(textOf(refused)).toContain('twice');
+    expect(store.getState().doc).toBe(before);
+    dispose();
+  });
+
+  it('adds a circle with an expression diameter, measured from the existing origin point', async () => {
+    const { call, store, dispose } = await open();
+    await call('set_parameters', {
+      parameters: [
+        { name: 'x0', expression: '0 mm' },
+        { name: 'hole_d', expression: '4 mm' },
+      ],
+    });
+    const sketch = jsonOf(
+      await call('add_sketch', {
+        plane: 'xy',
+        shapes: [{ shape: 'rectangle', from: ['x0', 0], to: [40, 20] }],
+      }),
+    ).result;
+    const fixedPoints = () => {
+      const data = sketchData(store.getState().doc as never, sketch.id) as {
+        constraints: Record<string, { type: string }>;
+      };
+      return Object.values(data.constraints).filter((c) => c.type === 'fix').length;
+    };
+    expect(fixedPoints()).toBe(1);
+    const dimensionsBefore = jsonOf(await call('get_feature', { id: sketch.id })).dimensions;
+    const edited = jsonOf(
+      await call('edit_sketch', {
+        id: sketch.id,
+        add: [{ shape: 'circle', center: ['x0 + 20 mm', 10], diameter: 'hole_d' }],
+      }),
+    );
+    expect(edited.problems).toEqual([]);
+    const added = (edited.result.curves as Curve[]).filter((c) => c.shape === 0);
+    expect(added.map((c) => c.type)).toEqual(['circle']);
+    expect(added[0]).toMatchObject({ center: [20, 10], radius: 2 });
+    const dims = edited.result.dimensions as Dimension[];
+    expect(dims.length).toBe(dimensionsBefore.length + 2);
+    expect(dims.find((d) => d.expression === 'hole_d')).toMatchObject({
+      value: 4,
+      on: [added[0]?.id],
+    });
+    // The new horizontal coordinate measures from the one origin point the sketch had.
+    expect(fixedPoints()).toBe(1);
+    expect(edited.result.regions[0].holes).toHaveLength(1);
+    dispose();
+  });
+
+  it('is one undo step with all four parts', async () => {
+    const { call, store, dispose } = await open();
+    const sketch = jsonOf(
+      await call('add_sketch', {
+        plane: 'xy',
+        shapes: [
+          { shape: 'rectangle', from: [0, 0], to: [40, 20], width: '40 mm' },
+          { shape: 'circle', center: [10, 10], diameter: 4 },
+        ],
+      }),
+    ).result;
+    const before = sketchData(store.getState().doc as never, sketch.id);
+    const curves = sketch.curves as Curve[];
+    const circle = curves.find((c) => c.type === 'circle');
+    const width = jsonOf(await call('get_feature', { id: sketch.id })).dimensions[0] as Dimension;
+    const edited = jsonOf(
+      await call('edit_sketch', {
+        id: sketch.id,
+        remove: [circle?.id],
+        set: [{ curve: curves[1]?.id, from: [40, 0], to: [40, 30] }],
+        dimensions: [{ id: width.id, expression: '50 mm' }],
+        add: [{ shape: 'circle', center: [30, 10], diameter: 5 }],
+      }),
+    );
+    expect(edited.problems).toEqual([]);
+    expect(edited.done).toBe(`Agent: Edit ${sketch.name}`);
+    expect(sketchData(store.getState().doc as never, sketch.id)).not.toEqual(before);
+    await call('undo');
+    expect(sketchData(store.getState().doc as never, sketch.id)).toEqual(before);
     dispose();
   });
 

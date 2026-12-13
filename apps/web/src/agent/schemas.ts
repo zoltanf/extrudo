@@ -142,6 +142,29 @@ const shape = z.discriminatedUnion('shape', [
 
 export type SketchShape = z.infer<typeof shape>;
 
+// --- Editing a sketch (ADR-0171 slice 3) -----------------------------------------
+
+const mm2 = (what: string) => z.tuple([z.number(), z.number()]).describe(`${what}, sketch mm.`);
+
+/** One curve's new geometry, as `edit_sketch` takes it. */
+const sketchSet = z
+  .strictObject({
+    curve: z.string().min(1).describe("The curve's id (get_feature's curves[].id)."),
+    from: mm2('Where its start goes (a line or an arc)').optional(),
+    to: mm2('Where its end goes (a line or an arc)').optional(),
+    center: mm2('Where its centre goes (a circle, an arc or an ellipse)').optional(),
+    radius: z
+      .number()
+      .positive()
+      .optional()
+      .describe("Its radius, mm (a circle or an arc: an arc's ends move along their rays)."),
+  })
+  .describe(
+    'An existing curve moved: plain numbers. Points joined to the ones moved (coincident) go along, then the sketch is solved, so a dimension or constraint has the last word.',
+  );
+
+export type SketchSet = z.infer<typeof sketchSet>;
+
 // --- Sheets (P6-24 S6) ---------------------------------------------------------
 
 const sheetName = z.string().min(1).describe("The sheet's name or id, as list_sheets gives them.");
@@ -276,7 +299,7 @@ export const TOOL_SCHEMAS = {
   },
   get_feature: {
     description:
-      "One feature: its type, name, status and inputs as the API's plain values (what add_feature and edit_feature take); a sketch lists its plane, frame (world mm), profiles, regions (each profile's area, box, centroid and loops, as add_sketch answers them) and curves as add_sketch answers them (id, type, from and to, center and radius in sketch mm) with their reference { kind: 'sketchEntity', id: '<sketch id>/<curve id>' } (a revolve's axis takes one; an extrude's side face of curve <c> is side:<c>), dimensions [{ id, parameter? (its model parameter, e.g. d3), expression, value (mm or degrees), driven?, on (the curve ids it measures) }] and freedom as add_sketch answers it; a Mesh to Solid gives its meshToSolid report (faces, planes, cylinders, cones, spheres, tori, unfit { regions, triangles, fraction }, suggestedTolerance?, tolerance? (the fitting tolerance used in mm; absent for faceted), auto? (the tolerance was picked from the mesh), rebuild? (exact or hybrid: hybrid keeps what fits nothing as facets), facets).",
+      "One feature: its type, name, status and inputs as the API's plain values (what add_feature and edit_feature take); a sketch lists its plane, frame (world mm), profiles, regions (each profile's area, box, centroid and loops, as add_sketch answers them) and curves as add_sketch answers them (id, type, from and to, center and radius in sketch mm) with their reference { kind: 'sketchEntity', id: '<sketch id>/<curve id>' } (a revolve's axis takes one; an extrude's side face of curve <c> is side:<c>), dimensions [{ id, parameter? (its model parameter, e.g. d3), expression, value (mm or degrees), driven?, on (the curve ids it measures) }] and freedom as add_sketch answers it (edit_sketch changes a sketch); a Mesh to Solid gives its meshToSolid report (faces, planes, cylinders, cones, spheres, tori, unfit { regions, triangles, fraction }, suggestedTolerance?, tolerance? (the fitting tolerance used in mm; absent for faceted), auto? (the tolerance was picked from the mesh), rebuild? (exact or hybrid: hybrid keeps what fits nothing as facets), facets).",
     input: z.object({ id: id('The feature id.') }),
   },
   get_bodies: {
@@ -585,6 +608,31 @@ export const TOOL_SCHEMAS = {
       ...placement,
     }),
   },
+  edit_sketch: {
+    description:
+      "Changes a sketch in one undo step, in this order: remove (curves and dimensions by id, as get_feature lists them; a curve takes its points, constraints and dimensions with it), set (an existing curve's from, to, center or radius, plain sketch mm; curves keep their ids, so what is built on them stays), dimensions (a dimension's new expression, e.g. '55 mm' or 'width / 2'), add (shapes as add_sketch takes them, numbered from 0). The sketch is solved after each part; a refusal anywhere changes nothing. Answers { id, name, curves (shape: the index into add for new ones), dimensions, profiles, regions, freedom, unmet? (indices into set whose values the solve didn't keep) }. freedom { dof, free?, over? }: dof 0 means every size and position follows its dimensions; plain numbers leave the curves in free, and redrawing them with expressions (remove, then add) pins them.",
+    input: z.object({
+      id: id('The sketch feature id.'),
+      remove: z
+        .array(z.string().min(1))
+        .optional()
+        .describe('Ids of curves and dimensions to delete.'),
+      set: z.array(sketchSet).optional().describe('Existing curves moved.'),
+      dimensions: z
+        .array(
+          z.object({
+            id: id("The dimension's id (get_feature's dimensions[].id)."),
+            expression: expr('Its new value'),
+          }),
+        )
+        .optional()
+        .describe("Existing dimensions' new expressions."),
+      add: z
+        .array(shape)
+        .optional()
+        .describe('Shapes to draw into the sketch, as add_sketch takes them.'),
+    }),
+  },
   add_feature: {
     description:
       "Adds a feature at the timeline marker (or where after/before say) through the document API: type is the API method's feature type ('extrude', 'box', 'fillet', …) and inputs its plain values (see the skill's references/api.md); { edgeBetween: [faceName, faceName] } names the edge between two faces. A bad input answers the input's path and changes nothing. With after or before (a feature id; at most one) it goes there instead, and a position before a feature it uses is refused; inserted after a rolled-back feature it is rolled back too (result: rolledBack). One undo step.",
@@ -718,6 +766,7 @@ export const CHANGE_TOOLS: ReadonlySet<ToolName> = new Set([
   'rename_parameter',
   'apply_configuration',
   'add_sketch',
+  'edit_sketch',
   'add_feature',
   'edit_feature',
   'move_feature',
