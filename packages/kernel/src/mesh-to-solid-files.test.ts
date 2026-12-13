@@ -153,10 +153,12 @@ const DRILL_BLOCK: Outcome = {
 // every step (before: 65 planes, 2 cylinders, 2 cones, 2 unfit, 237 facets at
 // 0.01 mm; 66, 6, 2, 1 unfit, 145 facets at 0.05 mm; 69, 8, 2 and the hybrid
 // without facets at 0.1 mm).
+// 2026-12-13: one face per region at 0.01 and 0.05 mm too, without the dangling
+// edges that kept unify from merging them (89 planes, 7 cylinders, 3 cones before).
 const TRACK_001: Outcome = {
-  planes: 89,
-  cylinders: 7,
-  cones: 3,
+  planes: 69,
+  cylinders: 2,
+  cones: 2,
   spheres: 0,
   tori: 2,
 };
@@ -351,7 +353,8 @@ describe('Mesh to Solid, prismatic on the fixtures at Auto', { timeout: 120_000 
       trackStl,
       0.01,
       // ADR-0097's 2026-11-04f amendment: exact (the hybrid's 306 faces, 735 edges, 2 circles before).
-      { faces: 101, rebuild: 'exact', edges: 282, circles: 18 },
+      // 2026-12-13: one face per region, no dangling edges (101 faces, 282 edges, 18 circles before).
+      { faces: 75, rebuild: 'exact', edges: 175, circles: 8 },
     ],
     // Slice D9 (splitComponent's spindle retry): 438 faces again (slice D8: 466).
     ['remove-before-flight-cover.stl', flightCoverStl, 0.01, { faces: 438, rebuild: 'hybrid' }],
