@@ -36,6 +36,7 @@ import {
   type Command,
   CommandError,
   type ConfigurationId,
+  checkNewReferences,
   configurationChanges,
   createDocumentStore,
   type ExtrudoDocument,
@@ -46,6 +47,9 @@ import {
   type GeomRef,
   insertFeature,
   moveAnnotation,
+  moveFeature,
+  moveProblem,
+  moveTimelineMarker,
   newId,
   nextAnnotationNumber,
   type Parameter,
@@ -64,6 +68,7 @@ import {
   setParameterExpressions,
   setParameterGroup,
   sketchEntityRefId,
+  storedRefs,
   updateAnnotation,
   updateBody,
   updateFeatureInputs,
@@ -503,6 +508,28 @@ function featureOf(doc: ExtrudoDocument, id: string): Feature {
   return feature;
 }
 
+/**
+ * The timeline index `after` or `before` names (ADR-0171 §2): the new feature's
+ * position, or `undefined` when neither is given (the marker). At most one of the two.
+ */
+export function positionIndex(
+  doc: ExtrudoDocument,
+  { after, before }: { after?: string | undefined; before?: string | undefined },
+): number | undefined {
+  if (after !== undefined && before !== undefined) {
+    throw new CommandError('Give after or before, not both.');
+  }
+  const target = after ?? before;
+  if (target === undefined) return undefined;
+  const found = doc.features.findIndex((f) => f.id === target || f.name === target);
+  if (found < 0) throw new CommandError(`There is no feature "${target}".`);
+  return after !== undefined ? found + 1 : found;
+}
+
+/** Whether a feature inserted at `index` lands after the marker (rolled back). */
+const rolledBack = (doc: ExtrudoDocument, index: number | undefined): boolean =>
+  index !== undefined && index > (doc.timelineMarker ?? doc.features.length);
+
 /** A length given as a number of mm or '<n> mm'; undefined for anything else. */
 function millimetres(value: string | number): number | undefined {
   if (typeof value === 'number') return value;
@@ -632,7 +659,13 @@ function drawShape(
  * shell's `apply` so the sketches among them are solved. Returns the new IDs
  * in the order `build` made the features.
  */
-function insertFromApi(host: AgentHost, build: (d: Design) => void, name?: string): FeatureId[] {
+function insertFromApi(
+  host: AgentHost,
+  build: (d: Design) => void,
+  name?: string,
+  /** Where the features go (the first; the next ones follow it); default: the marker. */
+  index?: number,
+): FeatureId[] {
   const { doc } = host.store.getState();
   const d = Design.from(doc);
   build(d);
@@ -650,9 +683,26 @@ function insertFromApi(host: AgentHost, build: (d: Design) => void, name?: strin
       host.session,
     ),
   );
+  if (index !== undefined) {
+    // A feature can only use what comes before it: refuse a position before what it uses.
+    const draft = { features: doc.features.toSpliced(index, 0, ...features) };
+    for (const [i, feature] of features.entries()) {
+      checkNewReferences(
+        draft as never,
+        index + i,
+        storedRefs(feature).map((r) => r.ref),
+      );
+    }
+  }
   const commands: Command<unknown>[] = [
     ...parameters.map((parameter) => addParameter({ parameter }) as Command<unknown>),
-    ...features.map((feature) => insertFeature({ feature }) as Command<unknown>),
+    ...features.map(
+      (feature, i) =>
+        insertFeature({
+          feature,
+          ...(index !== undefined && { index: index + i }),
+        }) as Command<unknown>,
+    ),
   ];
   if (commands.length > 0) host.apply(commands);
   return fresh;
@@ -994,7 +1044,7 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
       return { configuration: found.name, changed: changes.length };
     });
   },
-  add_sketch: ({ plane, shapes, name }, ctx, host) => {
+  add_sketch: ({ plane, shapes, name, after, before }, ctx, host) => {
     const h = need(host);
     return change(
       ctx,
@@ -1004,6 +1054,7 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
         // The curves each shape drew, to say which shapes bound each profile.
         const shapeCurves: string[][] = [];
         const { doc } = h.store.getState();
+        const index = positionIndex(doc, { after, before });
         const [id] = insertFromApi(
           h,
           (d) => {
@@ -1023,11 +1074,13 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
             d.sketch(on, draw, name ? { name } : {});
           },
           name,
+          index,
         );
         const sketch = Design.from(h.store.getState().doc).feature(id as FeatureId) as SketchHandle;
         return {
           id,
           name: nameOf(h, id as FeatureId),
+          ...(rolledBack(doc, index) && { rolledBack: true }),
           ...profilesOf(sketch, shapeCurves),
         };
       },
@@ -1040,20 +1093,24 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
       },
     );
   },
-  add_feature: async ({ type, inputs, name }, ctx, host) => {
+  add_feature: async ({ type, inputs, name, after, before }, ctx, host) => {
     const h = need(host);
     if (type === 'sketch') return failure('Use add_sketch to add a sketch.');
     // Body references are checked against the bodies the model has now.
     await settled(h, ctx.settleMs);
     return change(ctx, h, `Add ${type}`, () => {
+      const { doc } = h.store.getState();
+      const index = positionIndex(doc, { after, before });
       const ids = insertFromApi(
         h,
         (d) => {
           d.add(type, agentInputs(h, inputs) as never, name ? { name } : {});
         },
         name,
+        index,
       );
-      return ids.map((id) => ({ id, name: nameOf(h, id) }));
+      const late = rolledBack(doc, index);
+      return ids.map((id) => ({ id, name: nameOf(h, id), ...(late && { rolledBack: true }) }));
     });
   },
   edit_feature: async ({ id, inputs }, ctx, host) => {
@@ -1087,6 +1144,52 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
         updateFeatureInputs({ id: feature.id, inputs: checked, replace: true }) as Command<unknown>,
       ]);
       return { id: feature.id, name: feature.name };
+    });
+  },
+  move_feature: ({ id, after, before }, ctx, host) => {
+    const h = need(host);
+    return change(
+      ctx,
+      h,
+      () => `Move ${featureOf(h.store.getState().doc, id).name}`,
+      () => {
+        const { doc } = h.store.getState();
+        const feature = featureOf(doc, id);
+        // `moveFeature`'s index is where the feature ends up: count without it.
+        const rest = { ...doc, features: doc.features.filter((f) => f.id !== feature.id) };
+        if ([after, before].some((t) => t === feature.id || t === feature.name)) {
+          throw new CommandError(`${feature.name} can't be moved next to itself.`);
+        }
+        const index = positionIndex(rest, { after, before });
+        if (index === undefined) throw new CommandError('Give after or before.');
+        const problem = moveProblem(doc, feature.id, index);
+        if (problem) throw new CommandError(problem);
+        h.store.getState().dispatch(moveFeature({ id: feature.id, index }));
+        const now = h.store.getState().doc;
+        const at = now.features.findIndex((f) => f.id === feature.id);
+        return {
+          id: feature.id,
+          name: feature.name,
+          index: at,
+          ...(at >= (now.timelineMarker ?? now.features.length) && { rolledBack: true }),
+        };
+      },
+    );
+  },
+  move_marker: ({ after, before }, ctx, host) => {
+    const h = need(host);
+    return change(ctx, h, 'Move marker', () => {
+      const { doc } = h.store.getState();
+      const index = positionIndex(doc, { after, before });
+      if (index === undefined) throw new CommandError('Give after or before.');
+      h.store.getState().dispatch(moveTimelineMarker({ index }));
+      return {
+        marker: index,
+        rolledBack: h.store
+          .getState()
+          .doc.features.slice(index)
+          .map((f) => f.id),
+      };
     });
   },
   set_body_appearance: async ({ id, color, opacity, name, visible }, ctx, host) => {

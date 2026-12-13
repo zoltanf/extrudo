@@ -203,6 +203,20 @@ const viewMm = (what: string) =>
 
 const empty = z.object({});
 
+/** Where a feature goes in the timeline: after or before another (at most one of them). */
+const placement = {
+  after: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('A feature id: the new feature goes right after it.'),
+  before: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('A feature id: the new feature goes right before it.'),
+};
+
 /** One parameter as `set_parameter` and `set_parameters` take it. */
 const parameterFields = {
   name: z.string().min(1).describe("The parameter's name, e.g. width."),
@@ -546,7 +560,7 @@ export const TOOL_SCHEMAS = {
   },
   add_sketch: {
     description:
-      "Adds a sketch on a plane with the shapes given and answers its id, its profiles (the references an extrude's profiles take) and regions: per profile, in the same order, { profile, area (mm²), box and centroid (sketch mm), outer and holes (curve ids), shapes (indices of the shapes bounding it) }, to tell a ring from the hole inside it, and frame: { origin, xDir, yDir, normal } in world mm, where sketch x and y go (a one-side extrude goes along normal). Plane: 'xy', 'xz', 'yz', a construction plane { kind: 'plane', id: '<feature id>' } or a planar face reference. One undo step.",
+      "Adds a sketch on a plane with the shapes given and answers its id, its profiles (the references an extrude's profiles take) and regions: per profile, in the same order, { profile, area (mm²), box and centroid (sketch mm), outer and holes (curve ids), shapes (indices of the shapes bounding it) }, to tell a ring from the hole inside it, and frame: { origin, xDir, yDir, normal } in world mm, where sketch x and y go (a one-side extrude goes along normal). Plane: 'xy', 'xz', 'yz', a construction plane { kind: 'plane', id: '<feature id>' } or a planar face reference. One undo step. At the timeline marker, or right after (after) or before (before) a feature given by id.",
     input: z.object({
       plane: z
         .union([z.enum(['xy', 'xz', 'yz']), geomRef])
@@ -558,15 +572,38 @@ export const TOOL_SCHEMAS = {
         .min(1)
         .describe('What to draw: objects whose `shape` names the kind (rectangle, circle, …).'),
       name: z.string().optional().describe('A name for the sketch.'),
+      ...placement,
     }),
   },
   add_feature: {
     description:
-      "Adds a feature at the timeline marker through the document API: type is the API method's feature type ('extrude', 'box', 'fillet', …) and inputs its plain values (see the skill's references/api.md); { edgeBetween: [faceName, faceName] } names the edge between two faces. A bad input answers the input's path and changes nothing. One undo step.",
+      "Adds a feature at the timeline marker (or where after/before say) through the document API: type is the API method's feature type ('extrude', 'box', 'fillet', …) and inputs its plain values (see the skill's references/api.md); { edgeBetween: [faceName, faceName] } names the edge between two faces. A bad input answers the input's path and changes nothing. With after or before (a feature id; at most one) it goes there instead, and a position before a feature it uses is refused; inserted after a rolled-back feature it is rolled back too (result: rolledBack). One undo step.",
     input: z.object({
       type: z.string().min(1).describe("The feature type, e.g. 'extrude'."),
       inputs: z.record(z.string(), z.unknown()).default({}).describe("The method's inputs."),
       name: z.string().optional().describe('A name for the feature.'),
+      ...placement,
+    }),
+  },
+  move_feature: {
+    description:
+      'Moves a feature to right after (after) or before (before) another, given by id; give one of them. Refused, with the reason, when it would come before a feature it builds on or after one that builds on it. The marker stays between the same features. Answers { id, name, index }. One undo step.',
+    input: z.object({
+      id: id('The feature id.'),
+      after: z.string().min(1).optional().describe('A feature id: move right after it.'),
+      before: z.string().min(1).optional().describe('A feature id: move right before it.'),
+    }),
+  },
+  move_marker: {
+    description:
+      'Moves the timeline marker: the model is computed up to the feature given as after (the marker goes right after it: the last feature is the whole model) or before (right before it; the first feature rolls back everything). Give one. Answers { marker (the number of features computed), rolledBack: [feature ids] }. One undo step.',
+    input: z.object({
+      after: z.string().min(1).optional().describe('A feature id: the marker goes right after it.'),
+      before: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('A feature id: the marker goes right before it.'),
     }),
   },
   edit_feature: {
@@ -667,6 +704,8 @@ export const CHANGE_TOOLS: ReadonlySet<ToolName> = new Set([
   'add_sketch',
   'add_feature',
   'edit_feature',
+  'move_feature',
+  'move_marker',
   'set_body_appearance',
   'suppress',
   'rename',

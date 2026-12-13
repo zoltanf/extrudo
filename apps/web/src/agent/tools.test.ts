@@ -1201,3 +1201,121 @@ describe('agent tools, round two: parameters (ADR-0171 §1)', () => {
     }
   });
 });
+
+describe('agent tools, round two: the timeline (ADR-0171 §2)', () => {
+  const run = (host: AgentHost, tool: string, args: Record<string, unknown>) =>
+    runTool(tool, args, context(host));
+  const order = (store: { getState(): { doc: ExtrudoDocument } }) =>
+    store.getState().doc.features.map((f) => f.name);
+  const square = [{ shape: 'rectangle', from: [0, 0], to: [10, 10] }];
+
+  it('puts a sketch and a feature after or before another, in the timeline order', async () => {
+    const { host, store } = plateHost();
+    const [sketch, extrude] = store.getState().doc.features;
+    const a = jsonOf(
+      await run(host, 'add_sketch', { plane: 'xy', shapes: square, after: sketch?.id }),
+    );
+    expect(order(store)).toEqual(['Sketch1', 'Sketch2', 'Extrude1']);
+    expect(a.result.rolledBack).toBeUndefined();
+    expect(store.getState().doc.timelineMarker).toBe(3);
+    await run(host, 'add_sketch', { plane: 'xy', shapes: square, before: extrude?.id, name: 'B' });
+    expect(order(store)).toEqual(['Sketch1', 'Sketch2', 'B', 'Extrude1']);
+    const sketch2 = store.getState().doc.features[1];
+    const ok = jsonOf(
+      await run(host, 'add_feature', {
+        type: 'extrude',
+        inputs: { profiles: a.result.profiles, distance: '2 mm' },
+        after: sketch2?.id,
+      }),
+    );
+    expect(ok.result[0].name).toMatch(/^Extrude/);
+    expect(order(store).slice(0, 3)).toEqual(['Sketch1', 'Sketch2', ok.result[0].name]);
+    expect(store.getState().undoLabel).toBe('Agent: Add extrude');
+  });
+
+  it('refuses both after and before, an unknown id, and a position before what it uses', async () => {
+    const { host, store } = plateHost();
+    const [sketch, extrude] = store.getState().doc.features;
+    const before = store.getState().doc;
+    const both = await run(host, 'add_sketch', {
+      plane: 'xy',
+      shapes: square,
+      after: sketch?.id,
+      before: extrude?.id,
+    });
+    expect(textOf(both)).toBe('Give after or before, not both.');
+    const unknown = await run(host, 'add_feature', {
+      type: 'box',
+      inputs: { length: '1 mm', width: '1 mm', height: '1 mm' },
+      after: 'nope',
+    });
+    expect(textOf(unknown)).toBe('There is no feature "nope".');
+    const profiles = jsonOf(await run(host, 'get_feature', { id: sketch?.id })).profiles;
+    const early = await run(host, 'add_feature', {
+      type: 'extrude',
+      inputs: { profiles, distance: '2 mm' },
+      before: sketch?.id,
+    });
+    expect(early.result.isError).toBe(true);
+    expect(textOf(early)).toMatch(/can't use geometry of Sketch1, which comes after it/);
+    expect(store.getState().doc).toBe(before);
+  });
+
+  it('says a feature put after a rolled-back one is rolled back too', async () => {
+    const { host, store } = plateHost();
+    const [sketch, extrude] = store.getState().doc.features;
+    await run(host, 'move_marker', { before: extrude?.id });
+    expect(store.getState().doc.timelineMarker).toBe(1);
+    const late = jsonOf(
+      await run(host, 'add_sketch', { plane: 'xy', shapes: square, after: extrude?.id }),
+    );
+    expect(late.result.rolledBack).toBe(true);
+    expect(order(store)).toEqual(['Sketch1', 'Extrude1', 'Sketch2']);
+    expect(store.getState().doc.timelineMarker).toBe(1);
+    // After the last active feature it is active, and the marker moves past it.
+    const active = jsonOf(
+      await run(host, 'add_sketch', { plane: 'xy', shapes: square, after: sketch?.id }),
+    );
+    expect(active.result.rolledBack).toBeUndefined();
+    expect(store.getState().doc.timelineMarker).toBe(2);
+  });
+
+  it('moves a feature, refuses a move that breaks a reference with its reason', async () => {
+    const { host, store } = plateHost();
+    const [sketch, extrude] = store.getState().doc.features;
+    const added = jsonOf(await run(host, 'add_sketch', { plane: 'xy', shapes: square }));
+    expect(order(store)).toEqual(['Sketch1', 'Extrude1', 'Sketch2']);
+    const moved = await run(host, 'move_feature', { id: added.result.id, before: sketch?.id });
+    expect(jsonOf(moved).done).toBe('Agent: Move Sketch2');
+    expect(jsonOf(moved).result).toMatchObject({ name: 'Sketch2', index: 0 });
+    expect(order(store)).toEqual(['Sketch2', 'Sketch1', 'Extrude1']);
+    expect(store.getState().undoLabel).toBe('Agent: Move Sketch2');
+    await run(host, 'move_feature', { id: added.result.id, after: extrude?.id });
+    expect(order(store)).toEqual(['Sketch1', 'Extrude1', 'Sketch2']);
+    const before = store.getState().doc;
+    const refused = await run(host, 'move_feature', { id: extrude?.id, before: sketch?.id });
+    expect(textOf(refused)).toBe("Can't move Extrude1 before Sketch1: Extrude1 uses Sketch1.");
+    expect(store.getState().doc).toBe(before);
+    expect(textOf(await run(host, 'move_feature', { id: extrude?.id }))).toBe(
+      'Give after or before.',
+    );
+    expect(
+      textOf(await run(host, 'move_feature', { id: extrude?.id, after: extrude?.id })),
+    ).toMatch(/next to itself/);
+  });
+
+  it('moves the marker after or before a feature and answers what is rolled back', async () => {
+    const { host, store } = plateHost();
+    const [sketch, extrude] = store.getState().doc.features;
+    const back = jsonOf(await run(host, 'move_marker', { after: sketch?.id }));
+    expect(back.done).toBe('Agent: Move marker');
+    expect(back.result).toEqual({ marker: 1, rolledBack: [extrude?.id] });
+    expect(store.getState().doc.timelineMarker).toBe(1);
+    const all = jsonOf(await run(host, 'move_marker', { before: sketch?.id }));
+    expect(all.result).toEqual({ marker: 0, rolledBack: [sketch?.id, extrude?.id] });
+    const end = jsonOf(await run(host, 'move_marker', { after: extrude?.id }));
+    expect(end.result).toEqual({ marker: 2, rolledBack: [] });
+    expect(textOf(await run(host, 'move_marker', {}))).toBe('Give after or before.');
+    expect(textOf(await run(host, 'move_marker', { after: 'x' }))).toBe('There is no feature "x".');
+  });
+});

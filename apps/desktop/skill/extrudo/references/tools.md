@@ -249,13 +249,15 @@ Applies a configuration (by id or name): its parameters take the configuration's
 
 **Changes the design.**
 
-Adds a sketch on a plane with the shapes given and answers its id, its profiles (the references an extrude's profiles take) and regions: per profile, in the same order, { profile, area (mm²), box and centroid (sketch mm), outer and holes (curve ids), shapes (indices of the shapes bounding it) }, to tell a ring from the hole inside it, and frame: { origin, xDir, yDir, normal } in world mm, where sketch x and y go (a one-side extrude goes along normal). Plane: 'xy', 'xz', 'yz', a construction plane { kind: 'plane', id: '<feature id>' } or a planar face reference. One undo step.
+Adds a sketch on a plane with the shapes given and answers its id, its profiles (the references an extrude's profiles take) and regions: per profile, in the same order, { profile, area (mm²), box and centroid (sketch mm), outer and holes (curve ids), shapes (indices of the shapes bounding it) }, to tell a ring from the hole inside it, and frame: { origin, xDir, yDir, normal } in world mm, where sketch x and y go (a one-side extrude goes along normal). Plane: 'xy', 'xz', 'yz', a construction plane { kind: 'plane', id: '<feature id>' } or a planar face reference. One undo step. At the timeline marker, or right after (after) or before (before) a feature given by id.
 
 | Input | Type | Required | What it is |
 | --- | --- | --- | --- |
 | `plane` | `"xy" \| "xz" \| "yz" \| { kind: string, id: string }` | yes | 'xy', 'xz' or 'yz' (the origin planes), a construction plane { kind: 'plane', id: '<feature id>' } (offsetPlane, …) or a planar face reference. |
 | `shapes` | `shape[]` | yes | What to draw: objects whose `shape` names the kind (rectangle, circle, …). |
 | `name` | `string` | no | A name for the sketch. |
+| `after` | `string` | no | A feature id: the new feature goes right after it. |
+| `before` | `string` | no | A feature id: the new feature goes right before it. |
 
 Each shape is an object whose `shape` names its kind, with that kind's fields:
 
@@ -271,13 +273,38 @@ Each shape is an object whose `shape` names its kind, with that kind's fields:
 
 **Changes the design.**
 
-Adds a feature at the timeline marker through the document API: type is the API method's feature type ('extrude', 'box', 'fillet', …) and inputs its plain values (see the skill's references/api.md); { edgeBetween: [faceName, faceName] } names the edge between two faces. A bad input answers the input's path and changes nothing. One undo step.
+Adds a feature at the timeline marker (or where after/before say) through the document API: type is the API method's feature type ('extrude', 'box', 'fillet', …) and inputs its plain values (see the skill's references/api.md); { edgeBetween: [faceName, faceName] } names the edge between two faces. A bad input answers the input's path and changes nothing. With after or before (a feature id; at most one) it goes there instead, and a position before a feature it uses is refused; inserted after a rolled-back feature it is rolled back too (result: rolledBack). One undo step.
 
 | Input | Type | Required | What it is |
 | --- | --- | --- | --- |
 | `type` | `string` | yes | The feature type, e.g. 'extrude'. |
 | `inputs` | `object` | default `{}` | The method's inputs. |
 | `name` | `string` | no | A name for the feature. |
+| `after` | `string` | no | A feature id: the new feature goes right after it. |
+| `before` | `string` | no | A feature id: the new feature goes right before it. |
+
+## `move_feature`
+
+**Changes the design.**
+
+Moves a feature to right after (after) or before (before) another, given by id; give one of them. Refused, with the reason, when it would come before a feature it builds on or after one that builds on it. The marker stays between the same features. Answers { id, name, index }. One undo step.
+
+| Input | Type | Required | What it is |
+| --- | --- | --- | --- |
+| `id` | `string` | yes | The feature id. |
+| `after` | `string` | no | A feature id: move right after it. |
+| `before` | `string` | no | A feature id: move right before it. |
+
+## `move_marker`
+
+**Changes the design.**
+
+Moves the timeline marker: the model is computed up to the feature given as after (the marker goes right after it: the last feature is the whole model) or before (right before it; the first feature rolls back everything). Give one. Answers { marker (the number of features computed), rolledBack: [feature ids] }. One undo step.
+
+| Input | Type | Required | What it is |
+| --- | --- | --- | --- |
+| `after` | `string` | no | A feature id: the marker goes right after it. |
+| `before` | `string` | no | A feature id: the marker goes right before it. |
 
 ## `edit_feature`
 

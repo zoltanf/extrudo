@@ -473,4 +473,57 @@ describe('the agent tools on the real kernel', { timeout: 60_000 }, () => {
     expect(store.getState().undoLabel).toBe(steps);
     dispose();
   });
+
+  it('puts a feature before a later fillet and recomputes without problems (ADR-0171 §2)', async () => {
+    const { call, store, dispose } = await open();
+    const plateId = jsonOf(
+      await call('add_feature', {
+        type: 'box',
+        name: 'Plate',
+        inputs: { length: '50 mm', width: '30 mm', height: '4 mm' },
+      }),
+    ).result[0].id;
+    const upright = jsonOf(
+      await call('add_feature', {
+        type: 'box',
+        name: 'Upright',
+        inputs: { x: '-23 mm', length: '4 mm', width: '30 mm', height: '40 mm', operation: 'join' },
+      }),
+    ).result[0].id;
+    const fillet = jsonOf(
+      await call('add_feature', {
+        type: 'fillet',
+        inputs: {
+          edges: { edgeBetween: [`box:${plateId}:cap:end`, `box:${upright}:side:right`] },
+          radius: '3 mm',
+        },
+      }),
+    ).result[0].id;
+    const hole = jsonOf(
+      await call('add_feature', {
+        type: 'cylinder',
+        name: 'Hole',
+        inputs: { x: '8 mm', diameter: '4.5 mm', height: '4 mm', operation: 'cut' },
+        before: fillet,
+      }),
+    );
+    expect(hole.problems).toEqual([]);
+    expect(store.getState().doc.features.map((f) => f.name)).toEqual([
+      'Plate',
+      'Upright',
+      'Hole',
+      'Fillet1',
+    ]);
+    const fixed = jsonOf(await call('get_design'));
+    expect(fixed.timeline.map((f: { status: string }) => f.status)).toEqual([
+      'ok',
+      'ok',
+      'ok',
+      'ok',
+    ]);
+    // The fillet moved back in front of the hole: still fine (it uses neither).
+    const moved = jsonOf(await call('move_feature', { id: fillet, before: hole.result[0].id }));
+    expect(moved.problems).toEqual([]);
+    dispose();
+  });
 });
