@@ -1807,6 +1807,19 @@ end to end, faster than in established desktop CAD.
   (`<insert>.<id>`) and parameters, so nothing clashes. Acceptance: `pnpm check`,
   `e2e/insert-design.spec.ts`. Later (not ticked): Linked mode (ADR-0140 §7), parameter
   overrides, one stored copy for several inserts, nested inserts.
+- [ ] **P6-27 Agent tools, round two** (owner, 2026-12-13; ADR-0171). What an agent's field
+  report asked of the MCP tools (ADR-0087), in slices:
+  - [x] S1 Parameters, timeline and answers: `remove_parameter`, `rename_parameter`,
+    `set_parameters`, comment and group on `set_parameter`; `after`/`before` on `add_feature`
+    and `add_sketch`, `move_feature`, `move_marker`; `check_interference` lists what it checked;
+    a revision and a note when the design changed in the app; `export` takes `bodies`;
+    `screenshot` waits for the view; a sketch's curves come with their endpoints.
+  - [ ] S2 Measuring: distance and clearance between faces, edges, points and bodies, a body's
+    faces (plane or cylinder, origin, normal, radius), and fillet and chamfer messages that name
+    the edge by its faces.
+  - [ ] S3 Sketch editing: add, remove and replace shapes and change a dimension in an existing
+    sketch with curve ids kept, and the sketch's remaining degrees of freedom in the answers.
+  - Later (not ticked): comparing a body against a reference mesh.
 
 ## Phase 7 — Later (lowest priority, after everything else)
 

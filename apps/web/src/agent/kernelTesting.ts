@@ -48,8 +48,14 @@ export async function kernelHost(doc: ExtrudoDocument, designId = doc.id) {
   // What the last finished recompute made of each body, as `Recomputer.bodyVersions`.
   let versions: Record<BodyId, string> = {};
 
+  // Latest wins, as the app's recomputer: a burst of changes is one recompute of the final document.
+  let recomputes = 0;
+  let computedDoc: ExtrudoDocument | undefined;
   const recompute = async () => {
     const current = store.getState().doc;
+    if (current === computedDoc) return;
+    computedDoc = current;
+    recomputes += 1;
     model.getState().computing();
     const result = await engine.recompute({ doc: current });
     if (result.status !== 'done') return;
@@ -133,5 +139,5 @@ export async function kernelHost(doc: ExtrudoDocument, designId = doc.id) {
   host.sheetKernel = () => sheetKernel;
   host.sheetFields = async () => ({ version: 'V2' });
 
-  return { ...fake, sheetKernel, dispose: () => engine.clear() };
+  return { ...fake, sheetKernel, recomputes: () => recomputes, dispose: () => engine.clear() };
 }

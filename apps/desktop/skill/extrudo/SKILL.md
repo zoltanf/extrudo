@@ -25,9 +25,18 @@ parameter names: `'40 mm'`, `'width / 2'`, `'2 * wall + 0.4 mm'`.
    name in the inputs, sketch points included (`["-width / 2", "wall_t"]`
    keeps the point at that place when a parameter changes). The person can
    then change the part from the Parameters panel, and so can you.
+   `set_parameters` sets or creates many in one step (new ones first, so an
+   expression may use one made in the same call). With more than a handful,
+   give them a `group` ("Size", "Fit") and a `comment` for the ones whose
+   meaning isn't in the name: the person sees both in the Parameters dialog.
+   Keep them tidy as you go: `rename_parameter` instead of making a new one
+   and re-pointing the features (every expression follows the new name),
+   `remove_parameter` for one nothing uses (a used one is refused and the
+   answer names its users).
 3. **Make one change per call.** `add_sketch`, `add_feature`, `edit_feature`,
-   `set_parameter`, `suppress`, `rename`, `remove`. Each answers `problems`:
-   the features whose status is `error` or `warning` after the recompute.
+   `set_parameter(s)`, `suppress`, `rename`, `remove`, `move_feature`. Each
+   answers `problems`: the features whose status is `error` or `warning`
+   after the recompute, and the design's `revision` (see below).
 4. **Check after each change.** Read `problems`; call `get_design` when unsure,
    and `screenshot` to see the part. `get_bodies` gives each body's volume and
    bounding box, which is the quickest way to confirm a size; pictures are for
@@ -37,8 +46,12 @@ parameter names: `'40 mm'`, `'width / 2'`, `'2 * wall + 0.4 mm'`.
    `view: "top"` is a floor plan), `overlays: false` and a `size` up to 1536.
    The person's own view doesn't move.
 5. **With several bodies, run `check_interference` before finishing.** It
-   lists every pair that overlaps with the shared volume; overlapping bodies
-   print badly. Fix each with a `combine` cut, or move or resize one.
+   answers `{ checked, hidden?, interferences }`: the bodies it compared, the
+   hidden ones it left out, and every pair that overlaps with the shared
+   volume; overlapping bodies print badly. Fix each with a `combine` cut, or
+   move or resize one. With fewer than two visible bodies it is an error that
+   names them and the hidden ones: pass `bodies` (hidden ones included) to
+   check those.
 6. **Fix, don't pile on.** A feature in `error` makes everything after it
    suspect. Fix it (`edit_feature`, or `undo`) before adding more.
 
@@ -75,6 +88,33 @@ input is refused with the input's path, and nothing changes.
 - `operation` on a solid: `'new-body'` (default), `'join'`, `'cut'`,
   `'intersect'`.
 
+## Where a feature goes
+
+`add_feature` and `add_sketch` put the new feature at the timeline marker
+(the end, unless the person rolled the model back). To put it elsewhere, give
+`after` or `before` (one of them) with a feature id: a hole forgotten before
+the fillet goes `before` the fillet, not at the end after removing and
+re-adding the fillet. A position before a feature the new one uses is refused.
+After a rolled-back feature, the new one is rolled back too (`rolledBack`).
+`move_feature` moves an existing feature the same way (refused, with the
+reason, when it would come before one it builds on), and `move_marker`
+(`after` or `before` a feature) rolls the model back to see an earlier state
+or forward again: put it back at the end (`after` the last feature) when you
+are done, or the person finds the model half drawn.
+
+## When the person changes the design too
+
+The person works in the app while you do. Every answer of `get_design` and
+of a change carries `revision`, a number that goes up with each change of the
+design. When something changed since your last call, the answer to your next
+call (whatever the tool) has a second part: "Changed in the app since your
+last call: …" with the features added, removed and changed (id and name), the
+parameters, the marker (`{ from, to }`, each a number of features or
+`"end"` when nothing is rolled back; only when it moved) and the other parts
+of the design that changed.
+**Call `get_design` before you rely on what you knew**: ids, names and values
+you remember may be gone or different. Don't undo their changes.
+
 ## References: never indices
 
 Faces, edges and bodies are named, not numbered. Build references from the
@@ -98,7 +138,13 @@ names, never from an index or a position:
   inside another gives two profiles: the ring (one hole, `shapes: [0, 1]`)
   and the inner rectangle (no hole, `shapes: [1]`).
 - A sketch curve (a revolve's axis, a sweep's path): its `ref` from
-  `get_feature`'s `curves`, `{ "kind": "sketchEntity", "id": "<sketch id>/<curve id>" }`.
+  `add_sketch`'s or `get_feature`'s `curves`,
+  `{ "kind": "sketchEntity", "id": "<sketch id>/<curve id>" }`. A curve also
+  gives its geometry in sketch mm: `from` and `to` (lines, arcs), `center` and
+  `radius` (circles, arcs), and, in `add_sketch`'s answer, the `shape` (index
+  in your `shapes`) that drew it. A rectangle's four lines come in a fixed
+  order: from the first corner along x, then along y, back along x, back
+  along y.
 - Origin planes and axes: `{ "kind": "plane", "id": "origin:xy" }` (`xz`,
   `yz`), `{ "kind": "axis", "id": "origin:z" }` (`x`, `y`).
 
@@ -189,17 +235,20 @@ drawing first. Each change is one undo step.
 ## Files
 
 `save` saves now (the app also saves on its own). `export` writes STL, 3MF or
-STEP of the shown bodies and answers the file's path.
+STEP of the shown bodies, or exactly the ones in `bodies` (hidden ones
+included: export the parts of a two-part model one file each), and answers the
+file's path and the names of the bodies written.
 
 ## Limits
 
 - Changes are refused while the person has a sketch or a feature dialog open
   in the app: ask them to finish it.
-- `screenshot` at most once a second, `export` and `export_sheet` once every 2 s.
+- `screenshot` waits up to 5 s for the 3D view to be drawn, and is at most once a second, `export` and `export_sheet` once every 2 s.
 
 ## More
 
 - `references/tools.md`: every tool and its inputs.
 - `references/api.md`: every feature type, its inputs and its faces.
 - `references/examples.md`: worked examples, as the exact tool calls: a box
-  with a lid, a parametric bracket, and notes on it.
+  with a lid, parameters in groups with a feature put before another, a
+  parametric bracket, and notes on it.
