@@ -176,7 +176,7 @@ function changeSketch(draft: DocumentDraft, change: SketchChange & { feature: Fe
 
   const gone = new Set<object>();
   for (const id of remove.dimensions ?? []) {
-    const d = data.dimensions[id];
+    const d = own(data.dimensions, id);
     if (!d) throw new CommandError(`The sketch has no dimension "${id}".`);
     gone.add(d);
   }
@@ -185,25 +185,29 @@ function changeSketch(draft: DocumentDraft, change: SketchChange & { feature: Fe
   }
   for (const id of remove.dimensions ?? []) delete data.dimensions[id];
   for (const id of remove.constraints ?? []) {
-    if (!(id in data.constraints)) throw new CommandError(`The sketch has no constraint "${id}".`);
+    if (!own(data.constraints, id)) {
+      throw new CommandError(`The sketch has no constraint "${id}".`);
+    }
     delete data.constraints[id];
   }
   refuseProjectedEdits(data, Object.keys(update));
   for (const id of remove.entities ?? []) {
-    if (!(id in data.entities)) throw new CommandError(`The sketch has no entity "${id}".`);
+    if (!own(data.entities, id)) throw new CommandError(`The sketch has no entity "${id}".`);
   }
   detachAnnotationEntities(draft, feature, data, remove.entities ?? []);
   for (const id of remove.entities ?? []) delete data.entities[id];
   for (const [id, e] of Object.entries(update)) {
-    if (!(id in data.entities)) throw new CommandError(`The sketch has no entity "${id}".`);
+    if (!own(data.entities, id)) throw new CommandError(`The sketch has no entity "${id}".`);
     data.entities[id as SketchEntityId] = e;
   }
   for (const [id, c] of Object.entries(replace.constraints ?? {})) {
-    if (!(id in data.constraints)) throw new CommandError(`The sketch has no constraint "${id}".`);
+    if (!own(data.constraints, id)) {
+      throw new CommandError(`The sketch has no constraint "${id}".`);
+    }
     data.constraints[id as ConstraintId] = c;
   }
   for (const [id, d] of Object.entries(replace.dimensions ?? {})) {
-    const old = data.dimensions[id as DimensionId];
+    const old = own(data.dimensions, id);
     if (!old) throw new CommandError(`The sketch has no dimension "${id}".`);
     const { paramName: _, ...rest } = d;
     data.dimensions[id as DimensionId] = {
@@ -242,7 +246,7 @@ function changeSketch(draft: DocumentDraft, change: SketchChange & { feature: Fe
   Object.assign(data.constraints, constraints);
   Object.assign(data.dimensions, dimensions);
   for (const [id, expr] of Object.entries(exprs)) {
-    const d = data.dimensions[id as DimensionId];
+    const d = own(data.dimensions, id);
     if (!d) throw new CommandError(`The sketch has no dimension "${id}".`);
     d.expr = expr;
   }
@@ -276,15 +280,17 @@ export const removeFromSketch = defineCommand<RemoveFromSketchPayload>(
   (draft, { feature, entities = [], constraints = [], dimensions = [] }) => {
     const data = sketchDraft(draft, feature);
     for (const id of entities) {
-      if (!(id in data.entities)) throw new CommandError(`The sketch has no entity "${id}".`);
+      if (!own(data.entities, id)) throw new CommandError(`The sketch has no entity "${id}".`);
     }
     for (const id of constraints) {
-      if (!(id in data.constraints))
+      if (!own(data.constraints, id)) {
         throw new CommandError(`The sketch has no constraint "${id}".`);
+      }
     }
     for (const id of dimensions) {
-      const d = data.dimensions[id];
-      if (!d) throw new CommandError(`The sketch has no dimension "${id}".`);
+      if (!own(data.dimensions, id)) {
+        throw new CommandError(`The sketch has no dimension "${id}".`);
+      }
     }
     const removal = entityRemoval(data, entities);
     const allConstraints = new Set<ConstraintId>([...constraints, ...removal.constraints]);
@@ -591,7 +597,7 @@ export const updateSketchDimension = defineCommand<
   { feature: FeatureId; id: DimensionId; changes: SketchDimensionChanges } & SketchGeometry
 >('sketch.dimension', 'Edit dimension', (draft, { feature, id, changes, points, radii }) => {
   const data = sketchDraft(draft, feature);
-  const d = data.dimensions[id];
+  const d = own(data.dimensions, id);
   if (!d) throw new CommandError(`The sketch has no dimension "${id}".`);
   if (changes.driven === true && !d.driven) {
     if (d.paramName !== undefined) refuseIfUsed(draft, d.paramName, new Set([d]));
@@ -633,6 +639,14 @@ function moveGeometry(
     if (e?.type !== 'circle') throw new CommandError(`"${id}" isn't a circle of this sketch.`);
     e.radius = radius;
   }
+}
+
+/**
+ * `record[id]` when `id` is an own key, else undefined: an id from outside (an agent, a
+ * plugin) never reaches `Object.prototype` through `__proto__` or `constructor`.
+ */
+function own<T>(record: Readonly<Record<string, T>>, id: string): T | undefined {
+  return Object.hasOwn(record, id) ? record[id] : undefined;
 }
 
 /** The sketch content of feature `id` in a command's draft; throws if it isn't a sketch. */

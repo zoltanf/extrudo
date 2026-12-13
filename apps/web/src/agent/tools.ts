@@ -1030,6 +1030,14 @@ const nameOf = (host: AgentHost, id: FeatureId) =>
  */
 const inputPath = (...parts: (string | number)[]) => parts.join('.');
 
+/**
+ * `record[id]` when `id` is an own key, else undefined: ids from an agent are looked up as own
+ * keys only, so `__proto__` or `constructor` reach nothing but the ordinary refusal.
+ */
+function own<T>(record: Readonly<Record<string, T>>, id: string): T | undefined {
+  return Object.hasOwn(record, id) ? record[id] : undefined;
+}
+
 /** How far (mm) a value `set` asked for may be from the stored one before it is unmet. */
 const SET_TOLERANCE = 1e-4;
 
@@ -1071,9 +1079,9 @@ function removeFromSketchByIds(host: AgentHost, feature: FeatureId, ids: readonl
   const entities: SketchEntityId[] = [];
   const dimensions: DimensionId[] = [];
   for (const [i, id] of ids.entries()) {
-    const e = data.entities[id as SketchEntityId];
+    const e = own(data.entities, id);
     if (e && e.type !== 'point') entities.push(id as SketchEntityId);
-    else if (id in data.dimensions) dimensions.push(id as DimensionId);
+    else if (own(data.dimensions, id)) dimensions.push(id as DimensionId);
     else
       throw new CommandError(
         `${inputPath('remove', i)}: The sketch has no curve or dimension "${id}".`,
@@ -1146,7 +1154,7 @@ function setSketchCurves(
       return p?.type === 'point' && near(p.x, x) && near(p.y, y);
     };
   for (const [i, entry] of entries.entries()) {
-    const e = data.entities[entry.curve as SketchEntityId];
+    const e = own(data.entities, entry.curve);
     if (!e || e.type === 'point') {
       throw new CommandError(
         `${inputPath('set', i, 'curve')}: The sketch has no curve "${entry.curve}".`,
@@ -1189,7 +1197,7 @@ function setSketchCurves(
         if (center) checks.push(pointIs(e.center, center));
         if (radius !== undefined) {
           checks.push((d) => {
-            const c = d.entities[entry.curve as SketchEntityId];
+            const c = own(d.entities, entry.curve);
             return c?.type === 'circle' && near(c.radius, radius);
           });
         }
@@ -1300,7 +1308,7 @@ function setSketchDimensions(
   const data = sketchDataOf(host, feature);
   const evaluation = evaluateParameters(host.store.getState().doc);
   const commands = entries.map(({ id, expression }, i) => {
-    const d = data.dimensions[id as DimensionId];
+    const d = own(data.dimensions, id);
     if (!d)
       throw new CommandError(
         `${inputPath('dimensions', i, 'id')}: The sketch has no dimension "${id}".`,

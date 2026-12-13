@@ -1633,6 +1633,25 @@ describe('edit_sketch and freedom (ADR-0171 slice 3)', () => {
     expect(f.store.getState().canUndo).toBe(false);
   });
 
+  it('refuses __proto__ and constructor as ids, and leaves Object alone', async () => {
+    const f = drawn();
+    for (const id of ['__proto__', 'constructor']) {
+      await refuses(
+        f,
+        { dimensions: [{ id, expression: '3 mm' }] },
+        `dimensions.0.id: The sketch has no dimension "${id}".`,
+      );
+      await refuses(f, { remove: [id] }, `remove.0: The sketch has no curve or dimension "${id}".`);
+      await refuses(
+        f,
+        { set: [{ curve: id, to: [1, 1] }] },
+        `set.0.curve: The sketch has no curve "${id}".`,
+      );
+    }
+    expect(({} as { expr?: unknown }).expr).toBeUndefined();
+    expect(Object.hasOwn(Object, 'expr')).toBe(false);
+  });
+
   it('refuses a projected curve', async () => {
     const f = drawn();
     const doc = f.store.getState().doc;
