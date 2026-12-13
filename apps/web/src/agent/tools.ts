@@ -16,6 +16,7 @@ import {
   Design,
   edgeName,
   type FeatureHandle,
+  inferUnit,
   type PointHandle,
   type RectangleHandle,
   type SketchBuilder,
@@ -35,7 +36,9 @@ import {
   type Command,
   CommandError,
   type ConfigurationId,
+  checkNewReferences,
   configurationChanges,
+  createDocumentStore,
   type ExtrudoDocument,
   evaluateParameters,
   type Feature,
@@ -44,19 +47,28 @@ import {
   type GeomRef,
   insertFeature,
   moveAnnotation,
+  moveFeature,
+  moveProblem,
+  moveTimelineMarker,
   newId,
   nextAnnotationNumber,
+  type Parameter,
+  type ParameterId,
   planeFrame,
   readSketch,
   remintFeatures,
   removeAnnotation,
   removeFeature,
+  removeParameter,
   renameDocument,
   renameFeature,
+  renameModelParameter,
   type SketchEntityId,
   setFeatureSuppressed,
   setParameterExpressions,
+  setParameterGroup,
   sketchEntityRefId,
+  storedRefs,
   updateAnnotation,
   updateBody,
   updateFeatureInputs,
@@ -85,7 +97,8 @@ import {
   text,
   timeline,
 } from './change';
-import { type AgentHost, settled } from './host';
+import { type AgentHost, exportedEntries, settled } from './host';
+import { markSeen, noteChanges, revisionOf } from './revision';
 import { type SketchShape, TOOL_SCHEMAS, type ToolInput, type ToolName } from './schemas';
 import { SHEET_HANDLERS } from './sheetTools';
 
@@ -151,11 +164,13 @@ function designSummary(host: AgentHost) {
   return {
     id: host.designId,
     name: doc.name,
-    parameters: doc.parameters.map(({ id, name, expression, comment }) => ({
+    revision: revisionOf(host.store),
+    parameters: doc.parameters.map(({ id, name, expression, comment, group }) => ({
       id,
       name,
       expression,
       ...(comment && { comment }),
+      ...(group && { group }),
     })),
     configurations: (doc.configurations ?? []).map(({ id, name, values }) => ({
       id,
@@ -283,6 +298,63 @@ function sketchFrame(host: AgentHost, id: FeatureId, plane: GeomRef | undefined)
   return { origin: r(frame.origin), xDir: r(frame.x), yDir: r(frame.y), normal: r(frame.normal) };
 }
 
+/**
+ * A sketch's curves with their geometry, in sketch mm (ADR-0171 §7): `from` and `to` for
+ * anything with two ends (lines, arcs, splines), `center` and `radius` for circles and
+ * arcs (an ellipse gives its centre, `major` and `minor` points), `construction` when it
+ * is, and, for the sketch `add_sketch` just drew, the index of the input shape that drew
+ * each. Both `get_feature` and `add_sketch` answer them.
+ */
+function curvesOf(
+  sketch: SketchHandle,
+  feature: FeatureId,
+  shapeCurves?: readonly (readonly string[])[],
+) {
+  const { entities } = sketch.data;
+  const point = (id: string): [number, number] | undefined => {
+    const p = entities[id as SketchEntityId];
+    return p?.type === 'point' ? [round3(p.x), round3(p.y)] : undefined;
+  };
+  const shapeOf = new Map<string, number>();
+  for (const [index, curves] of (shapeCurves ?? []).entries()) {
+    for (const curve of curves) shapeOf.set(curve, index);
+  }
+  return Object.entries(entities).flatMap(([curve, entity]) => {
+    if (entity.type === 'point') return [];
+    const center = 'center' in entity ? point(entity.center) : undefined;
+    const start = 'start' in entity ? point(entity.start) : undefined;
+    const end = 'end' in entity ? point(entity.end) : undefined;
+    const ends =
+      entity.type === 'spline' && !entity.closed
+        ? { from: point(entity.points[0] ?? ''), to: point(entity.points.at(-1) ?? '') }
+        : { from: start, to: end };
+    const radius =
+      entity.type === 'circle'
+        ? entity.radius
+        : entity.type === 'arc' && center && start
+          ? Math.hypot(start[0] - center[0], start[1] - center[1])
+          : undefined;
+    return [
+      {
+        id: curve,
+        type: entity.type,
+        // What a revolve's axis or any curve input takes.
+        ref: { kind: 'sketchEntity', id: sketchEntityRefId(feature, curve as SketchEntityId) },
+        ...(shapeOf.has(curve) && { shape: shapeOf.get(curve) }),
+        ...(ends.from && { from: ends.from }),
+        ...(ends.to && { to: ends.to }),
+        ...(center && { center }),
+        ...(radius !== undefined && { radius: round3(radius) }),
+        ...(entity.type === 'ellipse' && {
+          major: point(entity.major),
+          minor: point(entity.minor),
+        }),
+        ...('construction' in entity && entity.construction && { construction: true }),
+      },
+    ];
+  });
+}
+
 function featureDetail(host: AgentHost, id: string) {
   const { doc } = host.store.getState();
   const feature = doc.features.find((f) => f.id === id);
@@ -301,17 +373,7 @@ function featureDetail(host: AgentHost, id: string) {
   };
   if (feature.type === 'sketch') {
     const sketch = Design.from(doc).feature(feature.id) as SketchHandle;
-    const curves = Object.entries(sketch.data.entities)
-      .filter(([, entity]) => entity.type !== 'point')
-      .map(([curve, entity]) => ({
-        id: curve,
-        type: entity.type,
-        // What a revolve's axis or any curve input takes.
-        ref: {
-          kind: 'sketchEntity',
-          id: sketchEntityRefId(feature.id, curve as SketchEntityId),
-        },
-      }));
+    const curves = curvesOf(sketch, feature.id);
     const frame = sketchFrame(host, feature.id, sketch.plane);
     return {
       ...base,
@@ -329,19 +391,33 @@ function featureDetail(host: AgentHost, id: string) {
   };
 }
 
+/** How long a screenshot waits for the 3D view to be drawn, and between tries (ms). */
+const DRAW_WAIT_MS = 5000;
+const DRAW_RETRY_MS = 200;
+
 async function screenshot(
+  ctx: AgentContext,
   host: AgentHost,
   size = 768,
   options?: SnapshotOptions,
 ): Promise<AgentReply> {
-  const png = await host.snapshot(size, options);
-  if (!png) {
-    return failure(
-      options?.bodies
-        ? 'None of those bodies is shown: get_bodies says which are visible.'
-        : "The 3D view isn't drawn yet: try again in a moment.",
+  if (options?.bodies) {
+    const { doc } = host.store.getState();
+    const model = host.model.getState();
+    const shown = bodyEntries(doc, model.bodies, model.origins).some(
+      (e) => options.bodies?.includes(e.id) && e.display !== 'hidden',
     );
+    if (!shown) return failure('None of those bodies is shown: get_bodies says which are visible.');
   }
+  // A null snapshot means the view isn't drawn yet (just opened, or a recompute): wait for it.
+  const wait = ctx.drawWaitMs ?? DRAW_WAIT_MS;
+  const retry = ctx.drawRetryMs ?? DRAW_RETRY_MS;
+  let png = await host.snapshot(size, options);
+  for (let waited = 0; !png && waited < wait; waited += retry) {
+    await new Promise((resolve) => setTimeout(resolve, retry));
+    png = await host.snapshot(size, options);
+  }
+  if (!png) return failure(`The 3D view still isn't drawn after ${wait / 1000} s: try again.`);
   const bytes = new Uint8Array(await png.arrayBuffer());
   let binary = '';
   for (let i = 0; i < bytes.length; i += 0x8000) {
@@ -495,6 +571,28 @@ function featureOf(doc: ExtrudoDocument, id: string): Feature {
   return feature;
 }
 
+/**
+ * The timeline index `after` or `before` names (ADR-0171 §2): the new feature's
+ * position, or `undefined` when neither is given (the marker). At most one of the two.
+ */
+export function positionIndex(
+  doc: ExtrudoDocument,
+  { after, before }: { after?: string | undefined; before?: string | undefined },
+): number | undefined {
+  if (after !== undefined && before !== undefined) {
+    throw new CommandError('Give after or before, not both.');
+  }
+  const target = after ?? before;
+  if (target === undefined) return undefined;
+  const found = doc.features.findIndex((f) => f.id === target || f.name === target);
+  if (found < 0) throw new CommandError(`There is no feature "${target}".`);
+  return after !== undefined ? found + 1 : found;
+}
+
+/** Whether a feature inserted at `index` lands after the marker (rolled back). */
+const rolledBack = (doc: ExtrudoDocument, index: number | undefined): boolean =>
+  index !== undefined && index > (doc.timelineMarker ?? doc.features.length);
+
 /** A length given as a number of mm or '<n> mm'; undefined for anything else. */
 function millimetres(value: string | number): number | undefined {
   if (typeof value === 'number') return value;
@@ -624,7 +722,13 @@ function drawShape(
  * shell's `apply` so the sketches among them are solved. Returns the new IDs
  * in the order `build` made the features.
  */
-function insertFromApi(host: AgentHost, build: (d: Design) => void, name?: string): FeatureId[] {
+function insertFromApi(
+  host: AgentHost,
+  build: (d: Design) => void,
+  name?: string,
+  /** Where the features go (the first; the next ones follow it); default: the marker. */
+  index?: number,
+): FeatureId[] {
   const { doc } = host.store.getState();
   const d = Design.from(doc);
   build(d);
@@ -642,9 +746,26 @@ function insertFromApi(host: AgentHost, build: (d: Design) => void, name?: strin
       host.session,
     ),
   );
+  if (index !== undefined) {
+    // A feature can only use what comes before it: refuse a position before what it uses.
+    const draft = { features: doc.features.toSpliced(index, 0, ...features) };
+    for (const [i, feature] of features.entries()) {
+      checkNewReferences(
+        draft as never,
+        index + i,
+        storedRefs(feature).map((r) => r.ref),
+      );
+    }
+  }
   const commands: Command<unknown>[] = [
     ...parameters.map((parameter) => addParameter({ parameter }) as Command<unknown>),
-    ...features.map((feature) => insertFeature({ feature }) as Command<unknown>),
+    ...features.map(
+      (feature, i) =>
+        insertFeature({
+          feature,
+          ...(index !== undefined && { index: index + i }),
+        }) as Command<unknown>,
+    ),
   ];
   if (commands.length > 0) host.apply(commands);
   return fresh;
@@ -677,6 +798,98 @@ function agentInputs(host: AgentHost, inputs: Record<string, unknown>): Record<s
     ? (resolveBodyRefs(expanded, live, host.store.getState().doc) as Record<string, unknown>)
     : expanded;
 }
+
+type ParameterEntry = ToolInput<'set_parameter'>;
+
+/**
+ * The commands that set or create `entries` (ADR-0171 §1): new parameters first, so an
+ * expression may use one made in the same call, then the changes. Each runs on a scratch
+ * store first, so a refusal names the entry (`at(i)` is its input path) before anything
+ * changes. A new parameter's unit is the API's (`inferUnit`), as `d.parameter` gives it.
+ */
+function parameterCommands(
+  host: AgentHost,
+  entries: readonly ParameterEntry[],
+  at: (index: number) => string,
+): Command<unknown>[] {
+  const { doc } = host.store.getState();
+  const scratch = createDocumentStore(doc);
+  const commands: Command<unknown>[] = [];
+  const run = (index: number, key: string, command: Command<unknown>) => {
+    try {
+      scratch.getState().dispatch(command);
+    } catch (error) {
+      if (error instanceof CommandError) {
+        throw new CommandError(`${at(index)}${key}: ${error.message}`);
+      }
+      throw error;
+    }
+    commands.push(command);
+  };
+  const names = new Set<string>();
+  for (const [i, { name }] of entries.entries()) {
+    if (names.has(name)) throw new CommandError(`${at(i)}name: "${name}" is listed twice.`);
+    names.add(name);
+  }
+  const existing = new Map(doc.parameters.map((p) => [p.name, p]));
+  for (const [i, entry] of entries.entries()) {
+    if (existing.has(entry.name)) continue;
+    const { name, expression, comment, group } = entry;
+    if (expression === undefined) {
+      throw new CommandError(`${at(i)}expression: "${name}" is new: give its expression.`);
+    }
+    const parameter: Parameter = {
+      id: newId<ParameterId>(),
+      name,
+      expression,
+      unit: inferUnit(expression),
+      ...(comment && { comment }),
+    };
+    run(i, 'name', addParameter({ parameter }) as Command<unknown>);
+    if (group) run(i, 'group', setParameterGroup({ id: parameter.id, group }) as Command<unknown>);
+  }
+  for (const [i, entry] of entries.entries()) {
+    const found = existing.get(entry.name);
+    if (!found) continue;
+    const { expression, comment, group } = entry;
+    if (expression !== undefined && expression !== found.expression) {
+      run(
+        i,
+        'expression',
+        updateParameter({ id: found.id, changes: { expression } }) as Command<unknown>,
+      );
+    }
+    if (comment !== undefined && (comment || undefined) !== found.comment) {
+      run(
+        i,
+        'comment',
+        updateParameter({
+          id: found.id,
+          changes: { comment: comment || undefined },
+        }) as Command<unknown>,
+      );
+    }
+    if (group !== undefined) {
+      run(i, 'group', setParameterGroup({ id: found.id, group }) as Command<unknown>);
+    }
+  }
+  return commands;
+}
+
+/** What `set_parameter` and `set_parameters` answer for one entry, read once it is applied. */
+function parameterAnswer(host: AgentHost, entry: ParameterEntry, created: boolean) {
+  const found = host.store.getState().doc.parameters.find((p) => p.name === entry.name);
+  return {
+    parameter: entry.name,
+    expression: found?.expression,
+    ...(found?.comment && { comment: found.comment }),
+    ...(found?.group && { group: found.group }),
+    ...(created && { created: true }),
+  };
+}
+
+const parameterOf = (host: AgentHost, name: string) =>
+  host.store.getState().doc.parameters.find((p) => p.name === name);
 
 const nameOf = (host: AgentHost, id: FeatureId) =>
   host.store.getState().doc.features.find((f) => f.id === id)?.name;
@@ -748,21 +961,36 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
     if (!live) return failure("The model isn't computed: check get_design's problems first.");
     const { doc } = h.store.getState();
     const model = h.model.getState();
+    const entries = bodyEntries(doc, model.bodies, model.origins);
+    const hidden = bodies ? [] : entries.filter((e) => e.display === 'hidden').map((e) => e.id);
     const ids = bodies
       ? (resolveBodyRefs({ bodies }, live, doc) as { bodies: GeomRef[] }).bodies.map((b) => b.id)
-      : bodyEntries(doc, model.bodies, model.origins)
-          .filter((e) => e.display !== 'hidden')
-          .map((e) => e.id);
-    const found = await h.interference([...new Set(ids)]);
+      : entries.filter((e) => e.display !== 'hidden').map((e) => e.id);
+    const checked = [...new Set(ids)];
+    if (checked.length < 2) {
+      const only = entries.find((e) => e.id === checked[0]);
+      const left =
+        hidden.length > 0
+          ? ` Hidden: ${hidden.join(', ')}. Pass \`bodies\` to check hidden ones.`
+          : '';
+      return failure(
+        only
+          ? `Only one body to check (${only.id} ${only.meta.name}): interference needs two.${left}`
+          : `No body to check.${left}`,
+      );
+    }
+    const found = await h.interference(checked);
     const r = (v: readonly number[]) => v.map(round3);
-    return json(
-      found.map(({ a, b, volume, box }) => ({
+    return json({
+      checked,
+      ...(hidden.length > 0 && { hidden }),
+      interferences: found.map(({ a, b, volume, box }) => ({
         a,
         b,
         volume: round3(volume),
         box: { min: r(box.min), max: r(box.max) },
       })),
-    );
+    });
   },
   get_selection: (_input, _ctx, host) => json(need(host).session.getState().selection),
   screenshot: async ({ view, bodies, section, overlays, annotations, size }, ctx, host) => {
@@ -816,7 +1044,7 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
         }));
     }
     const plain = Object.keys(options).length === 0;
-    const shot = await screenshot(h, size, plain ? undefined : options);
+    const shot = await screenshot(ctx, h, size, plain ? undefined : options);
     if (!closed || shot.result.isError) return shot;
     const note = 'The drawing was open: it was finished first (back to the model).';
     return { result: { content: [...shot.result.content, { type: 'text', text: note }] } };
@@ -833,18 +1061,52 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
           ...(unavailable && { unavailable }),
         })),
     ),
-  set_parameter: ({ name, expression }, ctx, host) => {
+  set_parameter: (input, ctx, host) => {
     const h = need(host);
-    return change(ctx, h, `Set ${name}`, () => {
-      const existing = h.store.getState().doc.parameters.find((p) => p.name === name);
-      if (existing) {
-        h.apply([
-          updateParameter({ id: existing.id, changes: { expression } }) as Command<unknown>,
-        ]);
-        return { parameter: name, expression };
+    return change(ctx, h, `Set ${input.name}`, () => {
+      const created = !parameterOf(h, input.name);
+      const commands = parameterCommands(h, [input], () => '');
+      if (commands.length > 0) h.apply(commands);
+      return parameterAnswer(h, input, created);
+    });
+  },
+  set_parameters: ({ parameters }, ctx, host) => {
+    const h = need(host);
+    const label =
+      parameters.length === 1
+        ? `Set ${parameters[0]?.name}`
+        : `Set ${parameters.length} parameters`;
+    return change(ctx, h, label, () => {
+      const created = parameters.map((p) => !parameterOf(h, p.name));
+      const commands = parameterCommands(h, parameters, (i) => `${['parameters', i].join('.')}.`);
+      if (commands.length > 0) h.apply(commands);
+      return parameters.map((p, i) => parameterAnswer(h, p, created[i] as boolean));
+    });
+  },
+  remove_parameter: ({ name }, ctx, host) => {
+    const h = need(host);
+    return change(ctx, h, `Remove ${name}`, () => {
+      const found = parameterOf(h, name);
+      if (!found) {
+        const model = /^d\d+$/.test(name)
+          ? ' A model parameter belongs to its dimension and is not removed this way.'
+          : '';
+        throw new CommandError(`There is no parameter "${name}": get_design lists them.${model}`);
       }
-      insertFromApi(h, (d) => d.parameter(name, expression));
-      return { parameter: name, expression, created: true };
+      h.apply([removeParameter({ id: found.id }) as Command<unknown>]);
+      return { removed: name };
+    });
+  },
+  rename_parameter: ({ name, newName }, ctx, host) => {
+    const h = need(host);
+    return change(ctx, h, `Rename ${name} to ${newName}`, () => {
+      const found = parameterOf(h, name);
+      h.apply([
+        (found
+          ? updateParameter({ id: found.id, changes: { name: newName } })
+          : renameModelParameter({ name, newName })) as Command<unknown>,
+      ]);
+      return { renamed: name, to: newName };
     });
   },
   apply_configuration: ({ configuration }, ctx, host) => {
@@ -860,7 +1122,7 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
       return { configuration: found.name, changed: changes.length };
     });
   },
-  add_sketch: ({ plane, shapes, name }, ctx, host) => {
+  add_sketch: ({ plane, shapes, name, after, before }, ctx, host) => {
     const h = need(host);
     return change(
       ctx,
@@ -870,6 +1132,7 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
         // The curves each shape drew, to say which shapes bound each profile.
         const shapeCurves: string[][] = [];
         const { doc } = h.store.getState();
+        const index = positionIndex(doc, { after, before });
         const [id] = insertFromApi(
           h,
           (d) => {
@@ -889,12 +1152,15 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
             d.sketch(on, draw, name ? { name } : {});
           },
           name,
+          index,
         );
         const sketch = Design.from(h.store.getState().doc).feature(id as FeatureId) as SketchHandle;
         return {
           id,
           name: nameOf(h, id as FeatureId),
+          ...(rolledBack(doc, index) && { rolledBack: true }),
           ...profilesOf(sketch, shapeCurves),
+          curves: curvesOf(sketch, id as FeatureId, shapeCurves),
         };
       },
       (summary) => {
@@ -906,20 +1172,24 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
       },
     );
   },
-  add_feature: async ({ type, inputs, name }, ctx, host) => {
+  add_feature: async ({ type, inputs, name, after, before }, ctx, host) => {
     const h = need(host);
     if (type === 'sketch') return failure('Use add_sketch to add a sketch.');
     // Body references are checked against the bodies the model has now.
     await settled(h, ctx.settleMs);
     return change(ctx, h, `Add ${type}`, () => {
+      const { doc } = h.store.getState();
+      const index = positionIndex(doc, { after, before });
       const ids = insertFromApi(
         h,
         (d) => {
           d.add(type, agentInputs(h, inputs) as never, name ? { name } : {});
         },
         name,
+        index,
       );
-      return ids.map((id) => ({ id, name: nameOf(h, id) }));
+      const late = rolledBack(doc, index);
+      return ids.map((id) => ({ id, name: nameOf(h, id), ...(late && { rolledBack: true }) }));
     });
   },
   edit_feature: async ({ id, inputs }, ctx, host) => {
@@ -953,6 +1223,52 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
         updateFeatureInputs({ id: feature.id, inputs: checked, replace: true }) as Command<unknown>,
       ]);
       return { id: feature.id, name: feature.name };
+    });
+  },
+  move_feature: ({ id, after, before }, ctx, host) => {
+    const h = need(host);
+    return change(
+      ctx,
+      h,
+      () => `Move ${featureOf(h.store.getState().doc, id).name}`,
+      () => {
+        const { doc } = h.store.getState();
+        const feature = featureOf(doc, id);
+        // `moveFeature`'s index is where the feature ends up: count without it.
+        const rest = { ...doc, features: doc.features.filter((f) => f.id !== feature.id) };
+        if ([after, before].some((t) => t === feature.id || t === feature.name)) {
+          throw new CommandError(`${feature.name} can't be moved next to itself.`);
+        }
+        const index = positionIndex(rest, { after, before });
+        if (index === undefined) throw new CommandError('Give after or before.');
+        const problem = moveProblem(doc, feature.id, index);
+        if (problem) throw new CommandError(problem);
+        h.store.getState().dispatch(moveFeature({ id: feature.id, index }));
+        const now = h.store.getState().doc;
+        const at = now.features.findIndex((f) => f.id === feature.id);
+        return {
+          id: feature.id,
+          name: feature.name,
+          index: at,
+          ...(at >= (now.timelineMarker ?? now.features.length) && { rolledBack: true }),
+        };
+      },
+    );
+  },
+  move_marker: ({ after, before }, ctx, host) => {
+    const h = need(host);
+    return change(ctx, h, 'Move marker', () => {
+      const { doc } = h.store.getState();
+      const index = positionIndex(doc, { after, before });
+      if (index === undefined) throw new CommandError('Give after or before.');
+      h.store.getState().dispatch(moveTimelineMarker({ index }));
+      return {
+        marker: index,
+        rolledBack: h.store
+          .getState()
+          .doc.features.slice(index)
+          .map((f) => f.id),
+      };
     });
   },
   set_body_appearance: async ({ id, color, opacity, name, visible }, ctx, host) => {
@@ -1129,7 +1445,11 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
     }
     h.undo();
     await settled(h, ctx.settleMs);
-    return json({ undone: label, problems: timeline(h).filter((f) => f.status === 'error') });
+    return json({
+      undone: label,
+      revision: revisionOf(h.store),
+      problems: timeline(h).filter((f) => f.status === 'error'),
+    });
   },
   redo: async (_input, ctx, host) => {
     const h = need(host);
@@ -1140,23 +1460,44 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
     }
     h.redo();
     await settled(h, ctx.settleMs);
-    return json({ redone: label, problems: timeline(h).filter((f) => f.status === 'error') });
+    return json({
+      redone: label,
+      revision: revisionOf(h.store),
+      problems: timeline(h).filter((f) => f.status === 'error'),
+    });
   },
   save: async (_input, _ctx, host) => {
     await need(host).save();
     return text(`Saved ${need(host).store.getState().doc.name}.`);
   },
-  export: async ({ format }, ctx, host) => {
+  export: async ({ format, bodies }, ctx, host) => {
     const h = need(host);
     await ctx.exportTurn();
     await settled(h, ctx.settleMs);
-    const bytes = await h.exportModel(format as AgentExportFormat);
-    const design = h.store.getState().doc.name;
+    let ids: string[] | undefined;
+    if (bodies) {
+      const live = liveBodies(h);
+      if (!live) return failure("The model isn't computed: check get_design's problems first.");
+      const { doc } = h.store.getState();
+      ids = (resolveBodyRefs({ bodies }, live, doc) as { bodies: GeomRef[] }).bodies.map(
+        (b) => b.id,
+      );
+    }
+    const bytes = await h.exportModel(format as AgentExportFormat, ids);
+    const { doc } = h.store.getState();
+    const model = h.model.getState();
+    // The bodies written: those asked for, else the shown ones (all when none is); STEP takes solids only.
+    const written = exportedEntries(bodyEntries(doc, model.bodies, model.origins), ids)
+      .filter((e) => format !== 'step' || !e.mesh)
+      .map((e) => e.meta.name);
+    const named = written.length > 0 ? `: ${written.join(', ')}` : '';
     return {
       result: {
-        content: [{ type: 'text', text: `Exported ${design} as ${format.toUpperCase()}.` }],
+        content: [
+          { type: 'text', text: `Exported ${doc.name} as ${format.toUpperCase()}${named}.` },
+        ],
       },
-      file: { design, format: format as AgentExportFormat, bytes },
+      file: { design: doc.name, format: format as AgentExportFormat, bytes },
     };
   },
   // Main answers get_skill from the skill it serves; this is the web's fallback.
@@ -1182,11 +1523,22 @@ export async function runTool(
   if (needsDesign && !host) {
     return failure(NO_DESIGN);
   }
+  // What the person changed in the app since this agent's last call (ADR-0171 §4).
+  const note = host ? noteChanges(host.store) : undefined;
+  let reply: AgentReply;
   try {
-    return await (HANDLERS[tool] as Handler<ToolName>)(parsed.data as never, ctx, host);
+    reply = await (HANDLERS[tool] as Handler<ToolName>)(parsed.data as never, ctx, host);
   } catch (error) {
     const message = refusal(error);
-    if (message !== undefined) return failure(message);
-    return failure(error instanceof Error ? error.message : String(error));
+    reply = failure(message ?? (error instanceof Error ? error.message : String(error)));
   }
+  // `open_design` and `new_design` change the host: mark the one open now.
+  const now = ctx.host();
+  if (now) markSeen(now.store);
+  if (!note || now !== host) return reply;
+  const said = `Changed in the app since your last call: ${JSON.stringify(note)}. Read get_design before you rely on what you knew.`;
+  return {
+    ...reply,
+    result: { ...reply.result, content: [...reply.result.content, { type: 'text', text: said }] },
+  };
 }

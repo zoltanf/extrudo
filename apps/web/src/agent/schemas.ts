@@ -95,7 +95,9 @@ const shape = z.discriminatedUnion('shape', [
       width: expr('A width dimension on the bottom edge').optional(),
       height: expr('A height dimension on the side edge').optional(),
     })
-    .describe('A rectangle from two opposite corners, optionally dimensioned.'),
+    .describe(
+      "A rectangle from two opposite corners, optionally dimensioned. Its four lines come in this order, each from its start to its end: from → (to.x, from.y), → to, → (from.x, to.y), → from; add_sketch's curves list them so.",
+    ),
   z
     .object({
       shape: z.literal('centeredRectangle'),
@@ -104,7 +106,9 @@ const shape = z.discriminatedUnion('shape', [
       width: expr('A width dimension').optional(),
       height: expr('A height dimension').optional(),
     })
-    .describe('A rectangle from its centre and one corner, optionally dimensioned.'),
+    .describe(
+      'A rectangle from its centre and one corner, optionally dimensioned. Its four lines go round from the bottom-left corner (bottom, right, top, left), then two construction diagonals.',
+    ),
   z
     .object({
       shape: z.literal('circle'),
@@ -203,6 +207,39 @@ const viewMm = (what: string) =>
 
 const empty = z.object({});
 
+/** Where a feature goes in the timeline: after or before another (at most one of them). */
+const placement = {
+  after: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('A feature id: the new feature goes right after it.'),
+  before: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('A feature id: the new feature goes right before it.'),
+};
+
+/** One parameter as `set_parameter` and `set_parameters` take it. */
+const parameterFields = {
+  name: z.string().min(1).describe("The parameter's name, e.g. width."),
+  expression: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "Its expression with a unit, e.g. '40 mm' or 'width * 2'. Needed for a new parameter; an existing one keeps its own when this is left out.",
+    ),
+  comment: z.string().optional().describe("A note shown beside it; '' clears it."),
+  group: z
+    .string()
+    .optional()
+    .describe(
+      "The heading it is listed under in the Parameters dialog (1–40 characters); '' takes it out.",
+    ),
+};
+
 /** Every tool: name, description, input schema, and whether it changes the design. */
 export const TOOL_SCHEMAS = {
   list_designs: {
@@ -233,7 +270,7 @@ export const TOOL_SCHEMAS = {
   },
   get_feature: {
     description:
-      "One feature: its type, name, status and inputs as the API's plain values (what add_feature and edit_feature take); a sketch lists its plane, frame (world mm), profiles, regions (each profile's area, box, centroid and loops, as add_sketch answers them) and curves with their reference { kind: 'sketchEntity', id: '<sketch id>/<curve id>' } (a revolve's axis takes one; an extrude's side face of curve <c> is side:<c>); a Mesh to Solid gives its meshToSolid report (faces, planes, cylinders, cones, spheres, tori, unfit { regions, triangles, fraction }, suggestedTolerance?, tolerance? (the fitting tolerance used in mm; absent for faceted), auto? (the tolerance was picked from the mesh), rebuild? (exact or hybrid: hybrid keeps what fits nothing as facets), facets).",
+      "One feature: its type, name, status and inputs as the API's plain values (what add_feature and edit_feature take); a sketch lists its plane, frame (world mm), profiles, regions (each profile's area, box, centroid and loops, as add_sketch answers them) and curves as add_sketch answers them (id, type, from and to, center and radius in sketch mm) with their reference { kind: 'sketchEntity', id: '<sketch id>/<curve id>' } (a revolve's axis takes one; an extrude's side face of curve <c> is side:<c>); a Mesh to Solid gives its meshToSolid report (faces, planes, cylinders, cones, spheres, tori, unfit { regions, triangles, fraction }, suggestedTolerance?, tolerance? (the fitting tolerance used in mm; absent for faceted), auto? (the tolerance was picked from the mesh), rebuild? (exact or hybrid: hybrid keeps what fits nothing as facets), facets).",
     input: z.object({ id: id('The feature id.') }),
   },
   get_bodies: {
@@ -243,13 +280,13 @@ export const TOOL_SCHEMAS = {
   },
   check_interference: {
     description:
-      "Finds bodies that overlap: [{ a, b, volume (mm³), box ({ min, max } mm) }], one entry per pair that shares volume; [] when none do. Touching faces don't count. Run it before finishing a model of several bodies: overlapping bodies print badly. Changes nothing.",
+      "Finds bodies that overlap: { checked: [body ids], hidden?: [ids left out because hidden], interferences: [{ a, b, volume (mm³), box ({ min, max } mm) }] }, one entry per pair that shares volume; none when the list is empty. Touching faces don't count. Fewer than two bodies to check is an error naming them and the hidden ones. Run it before finishing a model of several bodies: overlapping bodies print badly. Changes nothing.",
     input: z.object({
       bodies: z
         .array(geomRef)
         .optional()
         .describe(
-          'The bodies to check against each other (references); all visible bodies when left out.',
+          'The bodies to check against each other (references), hidden ones included; all visible bodies when left out.',
         ),
     }),
   },
@@ -269,7 +306,7 @@ export const TOOL_SCHEMAS = {
   },
   screenshot: {
     description:
-      "A picture of the model as a PNG, framed on the bodies, drawn apart from the person's view (which doesn't move). Without inputs: the app's current view direction, sketches and construction shown, 768 px. Inputs pick another side, only some bodies (framed on them), a section that cuts away what lies past a plane (a floor plan: view 'top', section on 'xy' at the floor's height), the annotations' numbered badges, and the size. Sizes come from get_bodies, not pictures. An open drawing is finished first (back to the model). At most one per second.",
+      "A picture of the model as a PNG, framed on the bodies, drawn apart from the person's view (which doesn't move; waits up to 5 s for the view to be drawn). Without inputs: the app's current view direction, sketches and construction shown, 768 px. Inputs pick another side, only some bodies (framed on them), a section that cuts away what lies past a plane (a floor plan: view 'top', section on 'xy' at the floor's height), the annotations' numbered badges, and the size. Sizes come from get_bodies, not pictures. An open drawing is finished first (back to the model). At most one per second.",
     input: z.object({
       view: z
         .union([z.enum(SNAPSHOT_VIEWS), z.tuple([z.number(), z.number(), z.number()])])
@@ -494,13 +531,30 @@ export const TOOL_SCHEMAS = {
   },
   set_parameter: {
     description:
-      'Sets a parameter to an expression, or creates it when no parameter has that name. Sketches re-solve. One undo step.',
+      "Sets a parameter, or creates it when no parameter has that name. expression is needed only for a new parameter (an existing one keeps its own); comment and group (the Parameters dialog's heading) are set with it, '' clears either. Sketches re-solve. One undo step. For several, use set_parameters.",
+    input: z.object(parameterFields),
+  },
+  set_parameters: {
+    description:
+      "Sets or creates many parameters in one undo step and one recompute: new ones are made first, so an expression may use a parameter made in the same call. Each entry is as set_parameter takes it. One bad entry refuses all of them and names it ('parameters.3.expression: …'); nothing changes.",
     input: z.object({
-      name: z.string().min(1).describe("The parameter's name, e.g. width."),
-      expression: z
-        .string()
+      parameters: z
+        .array(z.object(parameterFields))
         .min(1)
-        .describe("Its expression with a unit, e.g. '40 mm' or 'width * 2'."),
+        .describe('The parameters to set, in order.'),
+    }),
+  },
+  remove_parameter: {
+    description:
+      'Deletes a user parameter. Refused while an expression, a feature or a joint uses it (the answer names the users: change those first). A model parameter (d3) belongs to its dimension and is not removed this way. One undo step.',
+    input: z.object({ name: z.string().min(1).describe("The parameter's name.") }),
+  },
+  rename_parameter: {
+    description:
+      'Renames a parameter, a user one or a model one (d1, the name a sketch dimension or feature input carries): every expression that uses it follows. Refused for a name that is taken, reserved or not valid. One undo step.',
+    input: z.object({
+      name: z.string().min(1).describe('The current name.'),
+      newName: z.string().min(1).describe('The new name.'),
     }),
   },
   apply_configuration: {
@@ -510,7 +564,7 @@ export const TOOL_SCHEMAS = {
   },
   add_sketch: {
     description:
-      "Adds a sketch on a plane with the shapes given and answers its id, its profiles (the references an extrude's profiles take) and regions: per profile, in the same order, { profile, area (mm²), box and centroid (sketch mm), outer and holes (curve ids), shapes (indices of the shapes bounding it) }, to tell a ring from the hole inside it, and frame: { origin, xDir, yDir, normal } in world mm, where sketch x and y go (a one-side extrude goes along normal). Plane: 'xy', 'xz', 'yz', a construction plane { kind: 'plane', id: '<feature id>' } or a planar face reference. One undo step.",
+      "Adds a sketch on a plane with the shapes given and answers its id, its profiles (the references an extrude's profiles take) and regions: per profile, in the same order, { profile, area (mm²), box and centroid (sketch mm), outer and holes (curve ids), shapes (indices of the shapes bounding it) }, to tell a ring from the hole inside it, and frame: { origin, xDir, yDir, normal } in world mm, where sketch x and y go (a one-side extrude goes along normal), and curves: every line, circle and arc drawn as { id, type, ref, shape (index of the input shape), from and to (sketch mm), center and radius, construction? }. Plane: 'xy', 'xz', 'yz', a construction plane { kind: 'plane', id: '<feature id>' } or a planar face reference. One undo step. At the timeline marker, or right after (after) or before (before) a feature given by id.",
     input: z.object({
       plane: z
         .union([z.enum(['xy', 'xz', 'yz']), geomRef])
@@ -522,15 +576,38 @@ export const TOOL_SCHEMAS = {
         .min(1)
         .describe('What to draw: objects whose `shape` names the kind (rectangle, circle, …).'),
       name: z.string().optional().describe('A name for the sketch.'),
+      ...placement,
     }),
   },
   add_feature: {
     description:
-      "Adds a feature at the timeline marker through the document API: type is the API method's feature type ('extrude', 'box', 'fillet', …) and inputs its plain values (see the skill's references/api.md); { edgeBetween: [faceName, faceName] } names the edge between two faces. A bad input answers the input's path and changes nothing. One undo step.",
+      "Adds a feature at the timeline marker (or where after/before say) through the document API: type is the API method's feature type ('extrude', 'box', 'fillet', …) and inputs its plain values (see the skill's references/api.md); { edgeBetween: [faceName, faceName] } names the edge between two faces. A bad input answers the input's path and changes nothing. With after or before (a feature id; at most one) it goes there instead, and a position before a feature it uses is refused; inserted after a rolled-back feature it is rolled back too (result: rolledBack). One undo step.",
     input: z.object({
       type: z.string().min(1).describe("The feature type, e.g. 'extrude'."),
       inputs: z.record(z.string(), z.unknown()).default({}).describe("The method's inputs."),
       name: z.string().optional().describe('A name for the feature.'),
+      ...placement,
+    }),
+  },
+  move_feature: {
+    description:
+      'Moves a feature to right after (after) or before (before) another, given by id; give one of them. Refused, with the reason, when it would come before a feature it builds on or after one that builds on it. The marker stays between the same features. Answers { id, name, index }. One undo step.',
+    input: z.object({
+      id: id('The feature id.'),
+      after: z.string().min(1).optional().describe('A feature id: move right after it.'),
+      before: z.string().min(1).optional().describe('A feature id: move right before it.'),
+    }),
+  },
+  move_marker: {
+    description:
+      'Moves the timeline marker: the model is computed up to the feature given as after (the marker goes right after it: the last feature is the whole model) or before (right before it; the first feature rolls back everything). Give one. Answers { marker (the number of features computed), rolledBack: [feature ids] }. One undo step.',
+    input: z.object({
+      after: z.string().min(1).optional().describe('A feature id: the marker goes right after it.'),
+      before: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('A feature id: the marker goes right before it.'),
     }),
   },
   edit_feature: {
@@ -606,8 +683,14 @@ export const TOOL_SCHEMAS = {
   save: { description: 'Saves the open design now (it also saves itself).', input: empty },
   export: {
     description:
-      'Exports the visible bodies as STL, 3MF or STEP. Extrudo writes the file and answers its path. At most one every 2 s, 20 MB at most.',
-    input: z.object({ format: z.enum(['stl', '3mf', 'step']) }),
+      'Exports bodies as STL, 3MF or STEP: the visible ones (all when none is), or exactly those in bodies, hidden ones included. Extrudo writes the file and answers its path and the bodies written. At most one every 2 s, 20 MB at most.',
+    input: z.object({
+      format: z.enum(['stl', '3mf', 'step']),
+      bodies: z
+        .array(geomRef)
+        .optional()
+        .describe('Only these bodies (references, ids from get_bodies), hidden ones included.'),
+    }),
   },
   get_skill: {
     description: "The Extrudo skill's SKILL.md: how to model in Extrudo with these tools.",
@@ -624,10 +707,15 @@ export const TOOL_NAMES = Object.keys(TOOL_SCHEMAS) as ToolName[];
 export const CHANGE_TOOLS: ReadonlySet<ToolName> = new Set([
   'rename_design',
   'set_parameter',
+  'set_parameters',
+  'remove_parameter',
+  'rename_parameter',
   'apply_configuration',
   'add_sketch',
   'add_feature',
   'edit_feature',
+  'move_feature',
+  'move_marker',
   'set_body_appearance',
   'suppress',
   'rename',

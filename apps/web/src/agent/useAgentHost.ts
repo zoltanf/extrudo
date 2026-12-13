@@ -40,7 +40,13 @@ import type { AppCommand } from '../shell/commands';
 import type { ToolHost } from '../sketch/tools/host';
 import { APP_VERSION } from '../version';
 import type { ViewportStore } from '../viewport/store';
-import { type AgentBody, type AgentHost, type AgentSheetKernel, registerAgentHost } from './host';
+import {
+  type AgentBody,
+  type AgentHost,
+  type AgentSheetKernel,
+  exportedEntries,
+  registerAgentHost,
+} from './host';
 
 export interface AgentShell {
   enabled: boolean;
@@ -76,14 +82,13 @@ export interface AgentShell {
   sheetFields(): Promise<SheetFieldExtras>;
 }
 
-/** The bodies an export takes: the shown ones, else all (as the Export dialog starts). */
-function exportBodies(shell: AgentShell): ExportBody[] {
+/** The bodies an export takes (`exportedEntries`: those asked for, else the shown ones, else all). */
+function exportBodies(shell: AgentShell, ids?: readonly string[]): ExportBody[] {
   const { doc } = shell.store.getState();
   const model = shell.model.getState();
   const names = new Map((doc.components ?? []).map((c) => [c.id, c.name]));
   const entries = bodyEntries(doc, model.bodies, model.origins);
-  const shown = entries.filter((entry) => entry.display !== 'hidden');
-  return (shown.length > 0 ? shown : entries).map((entry) => {
+  return exportedEntries(entries, ids).map((entry) => {
     const component = entry.component === undefined ? undefined : names.get(entry.component);
     return {
       id: entry.id,
@@ -177,12 +182,12 @@ function createShellHost(designId: string, current: { current: AgentShell }): Ag
     },
     redo: () => (command('redo')?.run ?? (() => shell().store.getState().redo()))(),
     save: () => shell().save(),
-    async exportModel(format: AgentExportFormat) {
+    async exportModel(format: AgentExportFormat, ids?: readonly string[]) {
       const s = shell();
       const { kernel } = s;
       if (!kernel) throw new Error("The geometry kernel isn't ready yet.");
       const name = s.store.getState().doc.name;
-      const bodies = exportBodies(s);
+      const bodies = exportBodies(s, ids);
       if (bodies.length === 0) throw new Error('There are no bodies to export.');
       if (format === 'step') {
         const solid = bodies.filter((b) => !b.mesh);

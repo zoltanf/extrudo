@@ -2,15 +2,19 @@ import { Design } from '@extrudo/api';
 import {
   type AnnotationId,
   addAnnotation,
+  addParameter as addParameterCommand,
   type BodyId,
   type ExtrudoDocument,
   type GeomFingerprint,
   type GeomRef,
+  moveTimelineMarker,
   renameFeature,
   type SketchData,
+  updateBody,
+  updateParameter,
 } from '@extrudo/core';
 import type { ProjectSummary } from '@extrudo/storage';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { AgentReply } from '../platform/agent';
 import type { SnapshotOptions } from '../viewport/snapshotView';
 import type { AgentHost } from './host';
@@ -585,10 +589,51 @@ describe('the agent tools, the rest (coverage)', () => {
         { a: body, b: 'x:0', volume: 12.34567, box: { min: [0, 0, 0], max: [1, 2, 3.00004] } },
       ];
     };
-    expect(jsonOf(await runTool('check_interference', {}, context(host)))).toEqual([
-      { a: body, b: 'x:0', volume: 12.346, box: { min: [0, 0, 0], max: [1, 2, 3] } },
-    ]);
+    expect(jsonOf(await runTool('check_interference', {}, context(host)))).toEqual({
+      checked: [body, 'x:0'],
+      interferences: [
+        { a: body, b: 'x:0', volume: 12.346, box: { min: [0, 0, 0], max: [1, 2, 3] } },
+      ],
+    });
     expect(asked).toEqual([[body, 'x:0']]);
+  });
+
+  it('says which bodies it checked and left out, and refuses fewer than two (ADR-0171 §3)', async () => {
+    const { host, model, store } = plateHost();
+    const [, extrude] = store.getState().doc.features;
+    const body = `${extrude?.id}:0`;
+    const computed = (bodies: string[]) =>
+      model.getState().computed({
+        features: {},
+        bodies: Object.fromEntries(bodies.map((b) => [b, {}])) as Record<BodyId, unknown>,
+        doc: store.getState().doc,
+      });
+    const check = (args: Record<string, unknown> = {}) =>
+      runTool('check_interference', args, context(host));
+    computed([]);
+    expect(textOf(await check())).toBe('No body to check.');
+    computed([body]);
+    const one = await check();
+    expect(one.result.isError).toBe(true);
+    expect(textOf(one)).toBe(`Only one body to check (${body} Body1): interference needs two.`);
+    // Two bodies, one hidden: one is left to check, and the hidden one is named.
+    store
+      .getState()
+      .dispatch(updateBody({ id: 'x:0' as BodyId, changes: { name: 'Lid', visible: false } }));
+    computed([body, 'x:0']);
+    expect(textOf(await check())).toBe(
+      `Only one body to check (${body} Body1): interference needs two. Hidden: x:0. Pass \`bodies\` to check hidden ones.`,
+    );
+    host.interference = async () => [];
+    const named = jsonOf(
+      await check({
+        bodies: [
+          { kind: 'body', id: body },
+          { kind: 'body', id: 'x:0' },
+        ],
+      }),
+    );
+    expect(named).toEqual({ checked: [body, 'x:0'], interferences: [] });
   });
 });
 
@@ -1041,5 +1086,436 @@ describe('the sheet tools (P6-24 S6) and the drawing mode', () => {
     const { host, session } = plateHost();
     session.setState({ mode: 'sketch' } as never);
     expect(textOf(await runTool('add_sheet', { start: 'empty' }, context(host)))).toBe(BUSY);
+  });
+});
+
+describe('agent tools, round two: parameters (ADR-0171 §1)', () => {
+  const run = (host: AgentHost, tool: string, args: Record<string, unknown>) =>
+    runTool(tool, args, context(host));
+  const doc = (store: { getState(): { doc: ExtrudoDocument } }) => store.getState().doc;
+
+  it('removes an unused parameter in one step, and refuses a used one with its users', async () => {
+    const { host, store } = plateHost();
+    await run(host, 'set_parameter', { name: 'spare', expression: '1 mm' });
+    await run(host, 'set_parameter', { name: 'double', expression: 'thickness * 2' });
+    const removed = await run(host, 'remove_parameter', { name: 'spare' });
+    expect(jsonOf(removed).done).toBe('Agent: Remove spare');
+    expect(doc(store).parameters.map((p) => p.name)).toEqual(['thickness', 'double']);
+    store.getState().undo();
+    expect(doc(store).parameters.map((p) => p.name)).toContain('spare');
+    const before = doc(store);
+    const refused = await run(host, 'remove_parameter', { name: 'thickness' });
+    expect(refused.result.isError).toBe(true);
+    expect(textOf(refused)).toMatch(
+      /`thickness` is used by .*`double`.*Extrude1.*Change those first/,
+    );
+    expect(doc(store)).toBe(before);
+    const unknown = await run(host, 'remove_parameter', { name: 'nope' });
+    expect(textOf(unknown)).toMatch(/There is no parameter "nope"/);
+    expect(textOf(await run(host, 'remove_parameter', { name: 'd3' }))).toMatch(/model parameter/);
+  });
+
+  it('renames a user parameter and the expressions that use it', async () => {
+    const { host, store } = plateHost();
+    await run(host, 'set_parameter', { name: 'double', expression: 'thickness * 2' });
+    const reply = await run(host, 'rename_parameter', { name: 'thickness', newName: 'plate_t' });
+    expect(jsonOf(reply).done).toBe('Agent: Rename thickness to plate_t');
+    const names = doc(store).parameters.map((p) => [p.name, p.expression]);
+    expect(names).toEqual([
+      ['plate_t', '5 mm'],
+      ['double', 'plate_t * 2'],
+    ]);
+    const extrude = doc(store).features.find((f) => f.type === 'extrude');
+    expect(JSON.stringify(extrude?.inputs)).toContain('plate_t');
+    expect(store.getState().undoLabel).toBe('Agent: Rename thickness to plate_t');
+  });
+
+  it('renames a model parameter (d1) through renameModelParameter, and refuses bad names', async () => {
+    const d = Design.create({ name: 'Dims' });
+    const sketch = d.sketch(d.origin.xy, (k) => {
+      const r = k.rectangle([0, 0], [40, 20]);
+      k.dimension(r.bottom, '40 mm');
+    });
+    d.extrude({ profiles: sketch.profileAt([10, 10]), distance: '5 mm' });
+    const { host, store } = fakeHost(d.toJSON(), 'd1');
+    const json = JSON.stringify(doc(store));
+    const model = /"paramName":"(d\d+)"/.exec(json)?.[1] as string;
+    expect(model).toBeDefined();
+    const ok = await run(host, 'rename_parameter', { name: model, newName: 'span' });
+    expect(ok.result.isError).toBeUndefined();
+    expect(JSON.stringify(doc(store))).toContain('"paramName":"span"');
+    const missing = await run(host, 'rename_parameter', { name: 'zz9', newName: 'q' });
+    expect(textOf(missing)).toMatch(/There is no model parameter named "zz9"/);
+    await run(host, 'set_parameter', { name: 'wall', expression: '2 mm' });
+    const before = doc(store);
+    const taken = await run(host, 'rename_parameter', { name: 'wall', newName: 'span' });
+    expect(textOf(taken)).toMatch(/already exists/);
+    const reserved = await run(host, 'rename_parameter', { name: 'wall', newName: 'mm' });
+    expect(reserved.result.isError).toBe(true);
+    expect(doc(store)).toBe(before);
+  });
+
+  it('sets a comment and a group, clears them, and get_design lists the group', async () => {
+    const { host, store } = plateHost();
+    await run(host, 'set_parameter', {
+      name: 'thickness',
+      comment: 'Plate thickness',
+      group: 'Plate',
+    });
+    expect(doc(store).parameters[0]).toMatchObject({
+      expression: '5 mm',
+      comment: 'Plate thickness',
+      group: 'Plate',
+    });
+    expect(jsonOf(await run(host, 'get_design', {})).parameters[0]).toMatchObject({
+      group: 'Plate',
+      comment: 'Plate thickness',
+    });
+    await run(host, 'set_parameter', { name: 'thickness', comment: '', group: '' });
+    const cleared = doc(store).parameters[0];
+    expect(cleared?.comment).toBeUndefined();
+    expect(cleared?.group).toBeUndefined();
+    expect(cleared?.expression).toBe('5 mm');
+  });
+
+  it('needs an expression only for a new parameter', async () => {
+    const { host, store } = plateHost();
+    const before = doc(store);
+    const refused = await run(host, 'set_parameter', { name: 'fresh', group: 'X' });
+    expect(refused.result.isError).toBe(true);
+    expect(textOf(refused)).toMatch(/^expression: .*new/);
+    expect(doc(store)).toBe(before);
+    const made = await run(host, 'set_parameter', {
+      name: 'fresh',
+      expression: '3 mm',
+      group: 'X',
+    });
+    expect(jsonOf(made).result).toMatchObject({ parameter: 'fresh', created: true, group: 'X' });
+  });
+
+  it('sets and creates many parameters in one apply and one undo step', async () => {
+    const { host, store, applied } = plateHost();
+    const reply = await run(host, 'set_parameters', {
+      parameters: [
+        { name: 'thickness', expression: '6 mm', group: 'Plate' },
+        { name: 'wall', expression: '2 mm', comment: 'Side wall', group: 'Box' },
+        { name: 'inner', expression: 'wall * 3' },
+      ],
+    });
+    expect(reply.result.isError).toBeUndefined();
+    expect(jsonOf(reply).done).toBe('Agent: Set 3 parameters');
+    expect(jsonOf(reply).result).toEqual([
+      { parameter: 'thickness', expression: '6 mm', group: 'Plate' },
+      { parameter: 'wall', expression: '2 mm', comment: 'Side wall', group: 'Box', created: true },
+      { parameter: 'inner', expression: 'wall * 3', created: true },
+    ]);
+    // New parameters came first in the one apply, then the changes.
+    expect(applied.slice(0, 5)).toEqual([
+      'Add parameter',
+      'Change group',
+      'Add parameter',
+      'Edit parameter',
+      'Change group',
+    ]);
+    expect(store.getState().undoLabel).toBe('Agent: Set 3 parameters');
+    store.getState().undo();
+    expect(doc(store).parameters.map((p) => [p.name, p.expression, p.group])).toEqual([
+      ['thickness', '5 mm', undefined],
+    ]);
+  });
+
+  it('refuses all of set_parameters on one bad entry, with its path', async () => {
+    const { host, store } = plateHost();
+    const before = doc(store);
+    for (const [entry, pattern] of [
+      [{ name: '1bad', expression: '1 mm' }, /^parameters\.2\.name: /],
+      [{ name: 'fresh' }, /^parameters\.2\.expression: /],
+      [{ name: 'fresh', expression: '1 mm', group: 'x'.repeat(41) }, /^parameters\.2\.group: /],
+      [{ name: 'a' }, /^parameters\.2\.name: "a" is listed twice/],
+    ] as const) {
+      const reply = await run(host, 'set_parameters', {
+        parameters: [
+          { name: 'a', expression: '1 mm' },
+          { name: 'thickness', expression: '9 mm' },
+          entry,
+        ],
+      });
+      expect(reply.result.isError).toBe(true);
+      expect(textOf(reply)).toMatch(pattern);
+      expect(doc(store)).toBe(before);
+    }
+  });
+});
+
+describe('agent tools, round two: the timeline (ADR-0171 §2)', () => {
+  const run = (host: AgentHost, tool: string, args: Record<string, unknown>) =>
+    runTool(tool, args, context(host));
+  const order = (store: { getState(): { doc: ExtrudoDocument } }) =>
+    store.getState().doc.features.map((f) => f.name);
+  const square = [{ shape: 'rectangle', from: [0, 0], to: [10, 10] }];
+
+  it('puts a sketch and a feature after or before another, in the timeline order', async () => {
+    const { host, store } = plateHost();
+    const [sketch, extrude] = store.getState().doc.features;
+    const a = jsonOf(
+      await run(host, 'add_sketch', { plane: 'xy', shapes: square, after: sketch?.id }),
+    );
+    expect(order(store)).toEqual(['Sketch1', 'Sketch2', 'Extrude1']);
+    expect(a.result.rolledBack).toBeUndefined();
+    expect(store.getState().doc.timelineMarker).toBe(3);
+    await run(host, 'add_sketch', { plane: 'xy', shapes: square, before: extrude?.id, name: 'B' });
+    expect(order(store)).toEqual(['Sketch1', 'Sketch2', 'B', 'Extrude1']);
+    const sketch2 = store.getState().doc.features[1];
+    const ok = jsonOf(
+      await run(host, 'add_feature', {
+        type: 'extrude',
+        inputs: { profiles: a.result.profiles, distance: '2 mm' },
+        after: sketch2?.id,
+      }),
+    );
+    expect(ok.result[0].name).toMatch(/^Extrude/);
+    expect(order(store).slice(0, 3)).toEqual(['Sketch1', 'Sketch2', ok.result[0].name]);
+    expect(store.getState().undoLabel).toBe('Agent: Add extrude');
+  });
+
+  it('refuses both after and before, an unknown id, and a position before what it uses', async () => {
+    const { host, store } = plateHost();
+    const [sketch, extrude] = store.getState().doc.features;
+    const before = store.getState().doc;
+    const both = await run(host, 'add_sketch', {
+      plane: 'xy',
+      shapes: square,
+      after: sketch?.id,
+      before: extrude?.id,
+    });
+    expect(textOf(both)).toBe('Give after or before, not both.');
+    const unknown = await run(host, 'add_feature', {
+      type: 'box',
+      inputs: { length: '1 mm', width: '1 mm', height: '1 mm' },
+      after: 'nope',
+    });
+    expect(textOf(unknown)).toBe('There is no feature "nope".');
+    const profiles = jsonOf(await run(host, 'get_feature', { id: sketch?.id })).profiles;
+    const early = await run(host, 'add_feature', {
+      type: 'extrude',
+      inputs: { profiles, distance: '2 mm' },
+      before: sketch?.id,
+    });
+    expect(early.result.isError).toBe(true);
+    expect(textOf(early)).toMatch(/can't use geometry of Sketch1, which comes after it/);
+    expect(store.getState().doc).toBe(before);
+  });
+
+  it('says a feature put after a rolled-back one is rolled back too', async () => {
+    const { host, store } = plateHost();
+    const [sketch, extrude] = store.getState().doc.features;
+    await run(host, 'move_marker', { before: extrude?.id });
+    expect(store.getState().doc.timelineMarker).toBe(1);
+    const late = jsonOf(
+      await run(host, 'add_sketch', { plane: 'xy', shapes: square, after: extrude?.id }),
+    );
+    expect(late.result.rolledBack).toBe(true);
+    expect(order(store)).toEqual(['Sketch1', 'Extrude1', 'Sketch2']);
+    expect(store.getState().doc.timelineMarker).toBe(1);
+    // After the last active feature it is active, and the marker moves past it.
+    const active = jsonOf(
+      await run(host, 'add_sketch', { plane: 'xy', shapes: square, after: sketch?.id }),
+    );
+    expect(active.result.rolledBack).toBeUndefined();
+    expect(store.getState().doc.timelineMarker).toBe(2);
+  });
+
+  it('moves a feature, refuses a move that breaks a reference with its reason', async () => {
+    const { host, store } = plateHost();
+    const [sketch, extrude] = store.getState().doc.features;
+    const added = jsonOf(await run(host, 'add_sketch', { plane: 'xy', shapes: square }));
+    expect(order(store)).toEqual(['Sketch1', 'Extrude1', 'Sketch2']);
+    const moved = await run(host, 'move_feature', { id: added.result.id, before: sketch?.id });
+    expect(jsonOf(moved).done).toBe('Agent: Move Sketch2');
+    expect(jsonOf(moved).result).toMatchObject({ name: 'Sketch2', index: 0 });
+    expect(order(store)).toEqual(['Sketch2', 'Sketch1', 'Extrude1']);
+    expect(store.getState().undoLabel).toBe('Agent: Move Sketch2');
+    await run(host, 'move_feature', { id: added.result.id, after: extrude?.id });
+    expect(order(store)).toEqual(['Sketch1', 'Extrude1', 'Sketch2']);
+    const before = store.getState().doc;
+    const refused = await run(host, 'move_feature', { id: extrude?.id, before: sketch?.id });
+    expect(textOf(refused)).toBe("Can't move Extrude1 before Sketch1: Extrude1 uses Sketch1.");
+    expect(store.getState().doc).toBe(before);
+    expect(textOf(await run(host, 'move_feature', { id: extrude?.id }))).toBe(
+      'Give after or before.',
+    );
+    expect(
+      textOf(await run(host, 'move_feature', { id: extrude?.id, after: extrude?.id })),
+    ).toMatch(/next to itself/);
+  });
+
+  it('moves the marker after or before a feature and answers what is rolled back', async () => {
+    const { host, store } = plateHost();
+    const [sketch, extrude] = store.getState().doc.features;
+    const back = jsonOf(await run(host, 'move_marker', { after: sketch?.id }));
+    expect(back.done).toBe('Agent: Move marker');
+    expect(back.result).toEqual({ marker: 1, rolledBack: [extrude?.id] });
+    expect(store.getState().doc.timelineMarker).toBe(1);
+    const all = jsonOf(await run(host, 'move_marker', { before: sketch?.id }));
+    expect(all.result).toEqual({ marker: 0, rolledBack: [sketch?.id, extrude?.id] });
+    const end = jsonOf(await run(host, 'move_marker', { after: extrude?.id }));
+    expect(end.result).toEqual({ marker: 2, rolledBack: [] });
+    expect(textOf(await run(host, 'move_marker', {}))).toBe('Give after or before.');
+    expect(textOf(await run(host, 'move_marker', { after: 'x' }))).toBe('There is no feature "x".');
+  });
+});
+
+describe('agent tools, round two: answers that say more (ADR-0171 §4-6)', () => {
+  const run = (host: AgentHost, tool: string, args: Record<string, unknown> = {}, extra = {}) =>
+    runTool(tool, args, context(host, extra));
+  const noteOf = (reply: AgentReply) =>
+    reply.result.content
+      .slice(1)
+      .map((c) => (c as { text: string }).text)
+      .find((t) => t.startsWith('Changed in the app since your last call: '));
+  const parsedNote = (reply: AgentReply) =>
+    JSON.parse(
+      (noteOf(reply) as string).replace(/^[^{]*/, '').replace(/\. Read get_design.*$/, ''),
+    );
+
+  it('numbers the revision: up after a change, in get_design, the answers, undo and redo', async () => {
+    const { host } = plateHost();
+    const first = jsonOf(await run(host, 'get_design')).revision;
+    expect(first).toBe(0);
+    const changed = jsonOf(await run(host, 'set_parameter', { name: 'w', expression: '1 mm' }));
+    expect(changed.revision).toBeGreaterThan(first);
+    expect(jsonOf(await run(host, 'get_design')).revision).toBe(changed.revision);
+    const undone = jsonOf(await run(host, 'undo'));
+    expect(undone.revision).toBeGreaterThan(changed.revision);
+    expect(jsonOf(await run(host, 'redo')).revision).toBeGreaterThan(undone.revision);
+  });
+
+  it('adds a note when the app changed the design between two calls: once, on any tool', async () => {
+    const { host, store } = plateHost();
+    const [sketch] = store.getState().doc.features;
+    // The first call has nothing to compare with.
+    const first = await run(host, 'get_design');
+    expect(first.result.content).toHaveLength(1);
+    expect(noteOf(await run(host, 'get_design'))).toBeUndefined();
+    // The person works in the app.
+    store.getState().dispatch(renameFeature({ id: sketch?.id as never, name: 'Outline' }));
+    const read = await run(host, 'list_commands');
+    expect(read.result.content).toHaveLength(2);
+    expect(noteOf(read)).toMatch(/Read get_design before you rely on what you knew\.$/);
+    expect(parsedNote(read)).toEqual({
+      revision: { from: 0, to: 1 },
+      features: { changed: [{ id: sketch?.id, name: 'Outline' }] },
+    });
+    // Seen now: the next call says nothing.
+    expect(noteOf(await run(host, 'list_commands'))).toBeUndefined();
+  });
+
+  it('puts the note on a call that fails and on a change, and lists parameters and the marker', async () => {
+    const { host, store } = plateHost();
+    await run(host, 'get_design');
+    const { dispatch } = store.getState();
+    const thickness = store.getState().doc.parameters[0];
+    dispatch(updateParameter({ id: thickness?.id as never, changes: { expression: '9 mm' } }));
+    dispatch(moveTimelineMarker({ index: 1 }));
+    const failed = await run(host, 'get_feature', { id: 'nope' });
+    expect(failed.result.isError).toBe(true);
+    expect(parsedNote(failed)).toMatchObject({
+      parameters: { changed: ['thickness'] },
+      marker: { from: 'end', to: 1 },
+    });
+    expect(noteOf(await run(host, 'get_feature', { id: 'nope' }))).toBeUndefined();
+    dispatch(
+      addParameterCommand({
+        parameter: { id: 'pq' as never, name: 'q', expression: '1 mm', unit: 'length' },
+      }),
+    );
+    const change = await run(host, 'set_parameter', { name: 'q', expression: '2 mm' });
+    expect(change.result.content.length).toBe(2);
+    expect(parsedNote(change).parameters).toEqual({ added: ['q'] });
+    // The call's own change is not news to the next one.
+    expect(noteOf(await run(host, 'get_design'))).toBeUndefined();
+  });
+
+  it('exports the bodies named, hidden ones included, and names them in the answer', async () => {
+    const { host, model, store } = plateHost();
+    const [, extrude] = store.getState().doc.features;
+    const body = `${extrude?.id}:0`;
+    store
+      .getState()
+      .dispatch(updateBody({ id: 'x:0' as BodyId, changes: { name: 'Lid', visible: false } }));
+    model.getState().computed({
+      features: {},
+      bodies: { [body]: {}, 'x:0': {} } as Record<BodyId, unknown>,
+      doc: store.getState().doc,
+    });
+    const asked: unknown[][] = [];
+    host.exportModel = async (...args) => {
+      asked.push(args);
+      return new Uint8Array([1]);
+    };
+    const all = await run(host, 'export', { format: 'step' });
+    expect(textOf(all)).toBe('Exported Plate as STEP: Body1.');
+    expect(asked[0]).toEqual(['step', undefined]);
+    const some = await run(host, 'export', {
+      format: 'stl',
+      bodies: [
+        { kind: 'body', id: 'x:0' },
+        { kind: 'body', id: body },
+      ],
+    });
+    expect(textOf(some)).toBe('Exported Plate as STL: Body1, Lid.');
+    expect(asked[1]).toEqual(['stl', ['x:0', body]]);
+    expect(some.file?.format).toBe('stl');
+    const missing = await run(host, 'export', {
+      format: 'stl',
+      bodies: [{ kind: 'body', id: 'zz' }],
+    });
+    expect(textOf(missing)).toMatch(/^bodies\.0: There is no body "zz"/);
+  });
+
+  it('waits for the 3D view: null twice then a picture, and an error after the wait', async () => {
+    const { host } = plateHost();
+    let calls = 0;
+    host.snapshot = async () => (++calls <= 2 ? null : new Blob([new Uint8Array([137])]));
+    const quick = { drawWaitMs: 100, drawRetryMs: 1 };
+    const ok = await run(host, 'screenshot', {}, quick);
+    expect(ok.result.isError).toBeUndefined();
+    expect(ok.result.content[0]?.type).toBe('image');
+    expect(calls).toBe(3);
+
+    host.snapshot = async () => {
+      calls += 1;
+      return null;
+    };
+    vi.useFakeTimers();
+    try {
+      const pending = run(host, 'screenshot', {});
+      await vi.advanceTimersByTimeAsync(5200);
+      const failed = await pending;
+      expect(failed.result.isError).toBe(true);
+      expect(textOf(failed)).toBe("The 3D view still isn't drawn after 5 s: try again.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refuses bodies that are all hidden at once, without asking the view', async () => {
+    const { host, model, store } = plateHost();
+    store
+      .getState()
+      .dispatch(updateBody({ id: 'x:0' as BodyId, changes: { name: 'Lid', visible: false } }));
+    model.getState().computed({
+      features: {},
+      bodies: { 'x:0': {} } as Record<BodyId, unknown>,
+      doc: store.getState().doc,
+    });
+    let asked = 0;
+    host.snapshot = async () => {
+      asked += 1;
+      return null;
+    };
+    const reply = await run(host, 'screenshot', { bodies: [{ kind: 'body', id: 'x:0' }] });
+    expect(textOf(reply)).toMatch(/^None of those bodies is shown/);
+    expect(asked).toBe(0);
   });
 });

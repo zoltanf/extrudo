@@ -244,14 +244,17 @@ describe('the agent tools on the real kernel', { timeout: 60_000 }, () => {
     const b = await cube(10);
     const c = await cube(40);
     const d = await cube(60);
-    expect(jsonOf(await call('check_interference'))).toEqual([
-      {
-        a: `${a}:0`,
-        b: `${b}:0`,
-        volume: 4000,
-        box: { min: [0, -10, 0], max: [10, 10, 20] },
-      },
-    ]);
+    expect(jsonOf(await call('check_interference'))).toEqual({
+      checked: [`${a}:0`, `${b}:0`, `${c}:0`, `${d}:0`],
+      interferences: [
+        {
+          a: `${a}:0`,
+          b: `${b}:0`,
+          volume: 4000,
+          box: { min: [0, -10, 0], max: [10, 10, 20] },
+        },
+      ],
+    });
     // Only the two that touch face to face: nothing.
     expect(
       jsonOf(
@@ -262,7 +265,25 @@ describe('the agent tools on the real kernel', { timeout: 60_000 }, () => {
           ],
         }),
       ),
-    ).toEqual([]);
+    ).toEqual({ checked: [`${c}:0`, `${d}:0`], interferences: [] });
+    // A hidden body is left out and named; one visible body is an error, not [].
+    for (const id of [b, c, d]) await call('set_body_appearance', { id, visible: false });
+    const one = await call('check_interference');
+    expect(one.result.isError).toBe(true);
+    expect(textOf(one)).toBe(
+      `Only one body to check (${a}:0 Body1): interference needs two. Hidden: ${b}:0, ${c}:0, ${d}:0. Pass \`bodies\` to check hidden ones.`,
+    );
+    const named = jsonOf(
+      await call('check_interference', {
+        bodies: [
+          { kind: 'body', id: a },
+          { kind: 'body', id: b },
+        ],
+      }),
+    );
+    expect(named.checked).toEqual([`${a}:0`, `${b}:0`]);
+    expect(named.hidden).toBeUndefined();
+    expect(named.interferences).toHaveLength(1);
     dispose();
   });
   it('takes a floor plan: one body from the top, cut at z = 10, apart from the view (#88)', async () => {
@@ -426,6 +447,178 @@ describe('the agent tools on the real kernel', { timeout: 60_000 }, () => {
     await call('remove', { id: extrude });
     [note] = jsonOf(await call('list_annotations'));
     expect(note.anchor).toMatchObject({ kind: 'model', status: 'detached', at: [10, 5, 5], face });
+    dispose();
+  });
+
+  it('sets many parameters in one recompute and one undo step (ADR-0171 §1)', async () => {
+    const { call, store, recomputes, dispose } = await open();
+    const made = jsonOf(
+      await call('set_parameters', {
+        parameters: [
+          { name: 'len', expression: '40 mm', group: 'Size' },
+          { name: 'half', expression: 'len / 2', group: 'Size' },
+          { name: 'thick', expression: '5 mm' },
+        ],
+      }),
+    );
+    expect(made.problems).toEqual([]);
+    const sketch = jsonOf(
+      await call('add_sketch', {
+        plane: 'xy',
+        shapes: [{ shape: 'rectangle', from: [0, 0], to: ['len', 'half'] }],
+      }),
+    ).result;
+    await call('add_feature', {
+      type: 'extrude',
+      inputs: { profiles: sketch.profiles, distance: 'thick' },
+    });
+    const box = async () => roundBox(jsonOf(await call('get_bodies'))[0]);
+    expect(await box()).toEqual({ min: [0, 0, 0], max: [40, 20, 5] });
+
+    const before = recomputes();
+    const steps = store.getState().undoLabel;
+    const changed = jsonOf(
+      await call('set_parameters', {
+        parameters: [
+          { name: 'len', expression: '60 mm' },
+          { name: 'thick', expression: '8 mm' },
+          { name: 'extra', expression: 'thick + 1 mm' },
+        ],
+      }),
+    );
+    expect(changed.problems).toEqual([]);
+    expect(recomputes() - before).toBe(1);
+    expect(await box()).toEqual({ min: [0, 0, 0], max: [60, 30, 8] });
+    expect(store.getState().undoLabel).toBe('Agent: Set 3 parameters');
+    store.getState().undo();
+    expect(store.getState().undoLabel).toBe(steps);
+    dispose();
+  });
+
+  it('puts a feature before a later fillet and recomputes without problems (ADR-0171 §2)', async () => {
+    const { call, store, dispose } = await open();
+    const plateId = jsonOf(
+      await call('add_feature', {
+        type: 'box',
+        name: 'Plate',
+        inputs: { length: '50 mm', width: '30 mm', height: '4 mm' },
+      }),
+    ).result[0].id;
+    const upright = jsonOf(
+      await call('add_feature', {
+        type: 'box',
+        name: 'Upright',
+        inputs: { x: '-23 mm', length: '4 mm', width: '30 mm', height: '40 mm', operation: 'join' },
+      }),
+    ).result[0].id;
+    const fillet = jsonOf(
+      await call('add_feature', {
+        type: 'fillet',
+        inputs: {
+          edges: { edgeBetween: [`box:${plateId}:cap:end`, `box:${upright}:side:right`] },
+          radius: '3 mm',
+        },
+      }),
+    ).result[0].id;
+    const hole = jsonOf(
+      await call('add_feature', {
+        type: 'cylinder',
+        name: 'Hole',
+        inputs: { x: '8 mm', diameter: '4.5 mm', height: '4 mm', operation: 'cut' },
+        before: fillet,
+      }),
+    );
+    expect(hole.problems).toEqual([]);
+    expect(store.getState().doc.features.map((f) => f.name)).toEqual([
+      'Plate',
+      'Upright',
+      'Hole',
+      'Fillet1',
+    ]);
+    const fixed = jsonOf(await call('get_design'));
+    expect(fixed.timeline.map((f: { status: string }) => f.status)).toEqual([
+      'ok',
+      'ok',
+      'ok',
+      'ok',
+    ]);
+    // The fillet moved back in front of the hole: still fine (it uses neither).
+    const moved = jsonOf(await call('move_feature', { id: fillet, before: hole.result[0].id }));
+    expect(moved.problems).toEqual([]);
+    dispose();
+  });
+
+  it("gives a sketch's curves their geometry, from add_sketch and from get_feature (ADR-0171 §7)", async () => {
+    const { call, dispose } = await open();
+    const drawn = jsonOf(
+      await call('add_sketch', {
+        plane: 'xy',
+        shapes: [
+          { shape: 'rectangle', from: [0, 0], to: [40, 20] },
+          { shape: 'circle', center: [100, 5], diameter: 8 },
+          { shape: 'arc', start: [0, 50], end: [20, 50], through: [10, 60] },
+        ],
+      }),
+    );
+    const curves = drawn.result.curves as {
+      id: string;
+      type: string;
+      shape: number;
+      from?: number[];
+      to?: number[];
+      center?: number[];
+      radius?: number;
+      ref: { kind: string; id: string };
+    }[];
+    const rectangle = curves.filter((c) => c.shape === 0);
+    // Four lines, always in this order, each from its start to its end.
+    expect(rectangle.map((c) => [c.type, c.from, c.to])).toEqual([
+      ['line', [0, 0], [40, 0]],
+      ['line', [40, 0], [40, 20]],
+      ['line', [40, 20], [0, 20]],
+      ['line', [0, 20], [0, 0]],
+    ]);
+    const circle = curves.find((c) => c.shape === 1);
+    expect(circle).toMatchObject({ type: 'circle', center: [100, 5], radius: 4 });
+    expect(circle?.from).toBeUndefined();
+    const arc = curves.find((c) => c.shape === 2);
+    expect(arc).toMatchObject({
+      type: 'arc',
+      center: expect.any(Array),
+      radius: expect.any(Number),
+    });
+    expect(arc?.from).toBeDefined();
+    expect(arc?.to).toBeDefined();
+    expect(circle?.ref).toEqual({ kind: 'sketchEntity', id: `${drawn.result.id}/${circle?.id}` });
+    // get_feature gives the same curves, without the shape index.
+    const read = jsonOf(await call('get_feature', { id: drawn.result.id }));
+    expect(read.curves).toEqual(curves.map(({ shape: _shape, ...rest }) => rest));
+    // A centred rectangle: the four sides go round from the bottom-left corner.
+    const centred = jsonOf(
+      await call('add_sketch', {
+        plane: 'xy',
+        shapes: [{ shape: 'centeredRectangle', center: [0, 0], corner: [10, 5] }],
+      }),
+    ).result.curves as { type: string; from?: number[]; to?: number[]; construction?: boolean }[];
+    expect(centred.filter((c) => !c.construction).map((c) => [c.from, c.to])).toEqual([
+      [
+        [-10, -5],
+        [10, -5],
+      ],
+      [
+        [10, -5],
+        [10, 5],
+      ],
+      [
+        [10, 5],
+        [-10, 5],
+      ],
+      [
+        [-10, 5],
+        [-10, -5],
+      ],
+    ]);
+    expect(centred.filter((c) => c.construction)).toHaveLength(2);
     dispose();
   });
 });

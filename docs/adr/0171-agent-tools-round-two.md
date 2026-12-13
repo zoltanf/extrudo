@@ -128,3 +128,62 @@ name, and the agent tools on top of them.
    kernel can already make a vertex shape without one.
 5. The agent tools (`measure`, a body's faces, `problems` entries with their edges) are slice 2's
    second half and land after slice 1.
+
+## Amendment (slice 3, 2026-12-13): editing a sketch, and what is still free
+
+An agent could draw a sketch once (`add_sketch`) and afterwards only change the parameters its
+dimensions use. A wrong line meant deleting the sketch and everything built on it. And a sketch
+drawn with plain numbers looked the same in the answer as a dimensioned one, until a parameter
+changed and it didn't follow.
+
+1. **`edit_sketch { id, remove?, set?, dimensions?, add? }`** changes a sketch in one undo step
+   (`Agent: Edit <sketch name>`), applied in that order, through the shell's `apply` so the sketch
+   is solved in the same step. A refusal anywhere changes nothing.
+   - `remove`: ids of curves (`get_feature`'s `curves[].id`) and of dimensions. Core's
+     `removeFromSketch` cleans up after a curve (its points, the constraints and dimensions on
+     it) and refuses a dimension whose parameter something else uses, with its message.
+   - `set`: an existing curve's geometry by the names `curves` gives it:
+     `{ curve, from?, to?, center?, radius? }`, plain numbers in sketch mm. The tool moves the
+     curve's points there, and with each of them every point joined to it by `coincident`
+     constraints (so a corner stays a corner), then the solve has the last word: a move a
+     dimension or constraint doesn't allow comes back. The curve keeps its id, so the profiles
+     and references built on the sketch stay.
+   - `dimensions`: `{ id, expression }` gives an existing dimension a new expression (core's
+     `updateSketchDimension`): the way to change a size that was drawn with a plain value in a
+     dimension (`'40 mm'`), which no user parameter reaches.
+   - `add`: shapes as `add_sketch` takes them, drawn into the sketch with the same builder
+     (`newSketchEdit`, core's `addToSketch`); expressions are kept as dimensions as there. The
+     fixed point at the sketch origin that coordinate dimensions measure from is the sketch's
+     existing one when it has one.
+2. **The answer is the sketch after the solve**: `curves` (with `shape` for the ones `add` drew),
+   `dimensions`, `profiles`, `freedom`, and `unmet` (indices into `set`) for the moves the solve
+   took back, with the revision and problems every change answers. A feature that lost its
+   profile because its curves were removed shows in `problems`, as after any change.
+3. **`get_feature` lists a sketch's dimensions**: `{ id, parameter?, expression, value, driven?,
+   on }`, `on` being the curve ids it measures (a curve's own id for one of its points) and
+   `parameter` its model-parameter name (`d3`), which other expressions may use and
+   `rename_parameter` renames.
+4. **Freedom.** `add_sketch`'s and `edit_sketch`'s answers and `get_feature` on a sketch carry
+   `freedom: { dof, free?, over? }`: the degrees of freedom left, the ids of the curves that can
+   still move, and the constraints and dimensions that conflict, as the sketch's own status
+   colours them (`sketchStatus`). `dof: 0` means every size and position follows its dimensions.
+   The host gets `sketchFreedom(feature)`, which solves the stored sketch with the shell's solver
+   and changes nothing.
+5. **Plain numbers stay undimensioned** (slice 1, point 8): `freedom` is how the agent sees it,
+   and redrawing the shape with expressions (`remove` and `add`) is the fix. So that an arc can
+   reach `dof: 0` its shape takes an optional `radius` expression, kept as a radius dimension.
+6. `edit_feature` on a sketch still refuses, and now names `edit_sketch`.
+
+Rejected for this slice:
+
+- **Dimensions and constraints added to existing curves** (`{ on, expression }`, `horizontal`,
+  `tangent`, …). It needs a way to name a curve's ends and a constraint vocabulary; redrawing a
+  shape with expressions covers the case that came up. Later if agents ask.
+- **Dimensioning plain numbers automatically.** It would turn every number into a model
+  parameter (`d1`…`d40`) nobody named, and a sketch drawn from measured points into one that
+  fights its own dimensions.
+- **Dragging through the solver** (`beginDrag`/`drag`) for `set`. It moves what a person's drag
+  would, but the host would have to hold a solver session per call; moving the joined points
+  first and solving once is enough for the edits an agent makes.
+- **A second text block that warns about `dof > 0`.** The number is in the answer, and the
+  tool's description says what it means.

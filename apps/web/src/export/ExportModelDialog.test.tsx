@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import {
   type ComponentId,
   createDocument,
@@ -6,8 +7,10 @@ import {
   createSessionStore,
 } from '@extrudo/core';
 import type { BodyMesh } from '@extrudo/kernel';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TooltipProvider } from '../design-system';
 import { memoryPreferences } from '../platform/preferences';
 import type { OpenInSlicer } from '../platform/slicer';
 import { SLICERS } from '../platform/slicer';
@@ -83,6 +86,71 @@ describe('the slicer hand-off in the Export dialog (P4-08, ADR-0062)', () => {
     for (const slicer of SLICERS) expect(out).toContain(slicer.label);
     // PrusaSlicer is what it offers first.
     expect(out).toMatch(/<option value="prusaslicer" selected="">PrusaSlicer/);
+  });
+});
+
+describe('the two buttons of the Send to Slicer tile (P6-02)', () => {
+  afterEach(cleanup);
+
+  /** The dialog as the tile opens it, in STL, with spies on both ways out. */
+  const tile = (request: ExportModelDialogProps['request'] = { slicer: true }) => {
+    const openInSlicer = vi.fn<OpenInSlicer>(async () => true);
+    const download = vi.fn();
+    const preferences = memoryPreferences();
+    preferences.set('export.model', { format: 'stl' });
+    const given = props({
+      request,
+      openInSlicer,
+      preferences,
+      files: { download, pick: async () => undefined },
+    });
+    // Computed from this very document, so the dialog meshes and can export.
+    given.model.getState().computed({ features: {}, bodies: {}, doc: given.store.getState().doc });
+    render(
+      <TooltipProvider>
+        <ExportModelForm {...given} />
+      </TooltipProvider>,
+    );
+    return { openInSlicer, download };
+  };
+  const enabled = async (name: string) => {
+    const button = screen.getByRole('button', { name }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    return button;
+  };
+
+  it('saves the file, and sends nothing to the slicer, on Export STL', async () => {
+    const { openInSlicer, download } = tile();
+    fireEvent.click(await enabled('Export STL'));
+    await waitFor(() => expect(download).toHaveBeenCalledOnce());
+    expect(download.mock.calls[0]?.[1]).toMatch(/\.stl$/);
+    expect(openInSlicer).not.toHaveBeenCalled();
+  });
+
+  it('sends to the slicer, and saves nothing, on Open in slicer', async () => {
+    const { openInSlicer, download } = tile();
+    fireEvent.click(await enabled('Open in slicer'));
+    await waitFor(() => expect(openInSlicer).toHaveBeenCalledOnce());
+    expect(download).not.toHaveBeenCalled();
+  });
+
+  it('runs the primary action on submit (Enter): the slicer from the tile, Export otherwise', async () => {
+    const fromTile = tile();
+    await enabled('Export STL');
+    fireEvent.submit(
+      screen.getByRole('button', { name: 'Export STL' }).closest('form') as HTMLFormElement,
+    );
+    await waitFor(() => expect(fromTile.openInSlicer).toHaveBeenCalledOnce());
+    expect(fromTile.download).not.toHaveBeenCalled();
+    cleanup();
+
+    const plain = tile({});
+    await enabled('Export STL');
+    fireEvent.submit(
+      screen.getByRole('button', { name: 'Export STL' }).closest('form') as HTMLFormElement,
+    );
+    await waitFor(() => expect(plain.download).toHaveBeenCalledOnce());
+    expect(plain.openInSlicer).not.toHaveBeenCalled();
   });
 });
 
