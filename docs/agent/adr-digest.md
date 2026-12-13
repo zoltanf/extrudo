@@ -3992,6 +3992,22 @@ refuse every edge of that face at any size, and unify leaves the edges it ends o
   chamfer". Fixture: track-straight-100mm at Auto is 75 faces, 175 edges, 8 circles (one face per region; 101, 282
   and 18 before). Corpus numbers in the amendment.
 
+**ADR-0097 amendment (2026-12-13b): a plane that touches a cone.** `extrudo_facade.cpp` (`rebuildPrismatic`, after
+the cone's axis snap, before the tori). A chamfer round a rounded corner is a cone that touches two flat chamfers
+along lines; fitted apart they miss by microns and cross up to 0.15 mm from the line (√(2 r δ)), leaving curved
+slivers no chamfer or fillet gets past. Rules:
+- **A plane within 1° of tangent to a neighbouring cone becomes the cone's tangent plane nearest to its fit**
+  (through the apex), when its nodes stay within the tolerance. Its contact direction is the normal of the plane
+  the cone's coaxial cylinder touches, when within 1° of it (four surfaces, one point).
+- **A settled plane does not move**: one square to a neighbouring cylinder's, cone's or torus's axis, one a
+  cylinder is tangent to, or one an earlier cone set. The cone moves instead: apex along its axis onto the plane,
+  half-angle to the plane's. **Never move the cone's axis** for a plane: it is its cylinder's.
+- A cone meets a flat neighbour it touches along a **line**: an ellipse or hyperbola arc there is a bug.
+- Open: a loop of cones and planes with differing axes (the last plane is exact to one cone only), and facets
+  under about 2° (the walls take the corner cylinder's first facets and its face ends short: hybrid).
+- Test: `mesh-to-solid.test.ts` "27: a chamfer round a rounded corner meets its flat neighbours along straight
+  lines" (`chamferedRoundedBoxMesh`: 18 faces, 40 edges, none under 0.01 mm, its rim chamfered by 0.2 mm).
+
 ADR-0099 (2026-10-23, #78, P4-13) adds **Remove Faces** (`removeFaces`,
 `packages/core/src/remove-faces.ts`, evaluator `packages/kernel/src/features/remove-faces.ts`,
 facade `removeFaces` with `BRepAlgoAPI_Defeaturing`). Rules: **all or nothing** (any
