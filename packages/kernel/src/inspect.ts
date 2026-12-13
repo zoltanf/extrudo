@@ -9,7 +9,9 @@
  */
 import type { BodyId } from '@extrudo/core';
 import type { SubShapeKind } from './history';
-import type { Kernel, ShapeHandle, SurfaceGeometry, Vec3 } from './kernel';
+import type { Kernel, ShapeHandle, ShapeScope, SurfaceGeometry, Vec3 } from './kernel';
+import type { ShapeDescription } from './naming/description';
+import { namesOf, type TopoNames } from './naming/names';
 
 export type InspectKind = 'body' | SubShapeKind;
 
@@ -20,6 +22,32 @@ export interface InspectTarget {
   /** Sub-shape index (the mesh's order); 0 for a body. */
   index: number;
 }
+
+/**
+ * A body, or a face, edge or vertex of one by its persistent name (ADR-0005):
+ * what an agent measures (`KernelService.inspectNamed`, ADR-0171's slice 2
+ * amendment).
+ */
+export type NamedTarget =
+  | { kind: 'body'; body: BodyId }
+  | { kind: SubShapeKind; body: BodyId; name: string };
+
+/**
+ * A body's faces and, when asked, its edges, each by persistent name with its
+ * measure (`KernelService.topology`, ADR-0171's slice 2 amendment). An edge
+ * names the faces it lies between. Past the limit of one call the answer is
+ * the counts only, with `over` and the `limit`.
+ */
+export interface BodyTopology {
+  counts: { faces: number; edges: number; vertices: number };
+  over?: true;
+  limit?: number;
+  faces?: (ItemMeasure & { name: string })[];
+  edges?: (ItemMeasure & { name: string; faces: string[] })[];
+}
+
+/** How many faces and edges one `topology` call lists at most. */
+export const TOPOLOGY_LIMIT = 2000;
 
 export interface Box {
   min: Vec3;
@@ -127,13 +155,7 @@ export function inspectShapes(kernel: Kernel, sources: readonly InspectSource[])
   const shapes: ShapeHandle[] = [];
   const items: ItemMeasure[] = [];
   for (const { body, target } of sources) {
-    // A mesh body has no sub-shapes to take out (ADR-0066 §3): its one face is
-    // the body itself, and measuring an edge or a vertex of one is refused by
-    // the kernel with the message a user sees.
-    const shape =
-      target.kind === 'body' || (target.kind === 'face' && kernel.isMesh(body))
-        ? body
-        : scope.track(kernel.subShape(body, target.kind, target.index));
+    const shape = targetShape(kernel, body, target, scope);
     shapes.push(shape);
     items.push(measureItem(kernel, body, target, shape));
   }
@@ -149,6 +171,77 @@ export function inspectShapes(kernel: Kernel, sources: readonly InspectSource[])
   }
   return out;
 }
+
+/**
+ * The shape to measure for a target: the body, or a sub-shape handle `scope`
+ * releases. A mesh body has no sub-shapes to take out (ADR-0066 §3): its one
+ * face is the body itself, and measuring an edge or a vertex of one is
+ * refused by the kernel with the message a user sees.
+ */
+function targetShape(
+  kernel: Kernel,
+  body: ShapeHandle,
+  target: InspectTarget,
+  scope: ShapeScope,
+): ShapeHandle {
+  return target.kind === 'body' || (target.kind === 'face' && kernel.isMesh(body))
+    ? body
+    : scope.track(kernel.subShape(body, target.kind, target.index));
+}
+
+/**
+ * A body's faces and, with `edges`, its edges, each with its persistent name
+ * and its measure (as `inspectShapes` measures one item), for
+ * `KernelService.topology`. More than `limit` items (faces plus the edges
+ * asked for) answer the counts only. Sub-shape handles are released a chunk
+ * at a time, so a large body never holds them all.
+ */
+export function bodyTopology(
+  kernel: Kernel,
+  id: BodyId,
+  body: ShapeHandle,
+  names: TopoNames,
+  description: ShapeDescription,
+  options: { edges?: boolean; limit?: number } = {},
+): BodyTopology {
+  const limit = options.limit ?? TOPOLOGY_LIMIT;
+  const counts = {
+    faces: description.faces.length,
+    edges: description.edges.length,
+    vertices: description.vertices.length,
+  };
+  if (counts.faces + (options.edges ? counts.edges : 0) > limit) {
+    return { counts, over: true, limit };
+  }
+  const measured = (kind: 'face' | 'edge', count: number): ItemMeasure[] => {
+    const out: ItemMeasure[] = [];
+    for (let start = 0; start < count; start += TOPOLOGY_CHUNK) {
+      using scope = kernel.scope();
+      for (let index = start; index < Math.min(count, start + TOPOLOGY_CHUNK); index++) {
+        const target: InspectTarget = { kind, body: id, index };
+        out.push(measureItem(kernel, body, target, targetShape(kernel, body, target, scope)));
+      }
+    }
+    return out;
+  };
+  const nameOf = (kind: SubShapeKind, index: number) => namesOf(names, kind)[index] ?? '';
+  const faces = measured('face', counts.faces).map((item, i) => ({
+    ...item,
+    name: nameOf('face', i),
+  }));
+  const out: BodyTopology = { counts, faces };
+  if (options.edges) {
+    out.edges = measured('edge', counts.edges).map((item, i) => ({
+      ...item,
+      name: nameOf('edge', i),
+      faces: (description.edges[i]?.faces ?? []).map((f) => nameOf('face', f)),
+    }));
+  }
+  return out;
+}
+
+/** Sub-shapes measured under one scope by `bodyTopology`. */
+const TOPOLOGY_CHUNK = 100;
 
 function measureItem(
   kernel: Kernel,

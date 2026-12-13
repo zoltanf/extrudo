@@ -1,4 +1,4 @@
-import type { MeshToSolidReport } from '@extrudo/core';
+import type { BlamedEdge, MeshToSolidReport } from '@extrudo/core';
 import {
   checkManifold,
   type DroppedTriangles,
@@ -95,6 +95,11 @@ export interface ConeFace {
 /** A kernel operation failed in a way the user can act on (bad radius, …). */
 export class KernelError extends Error {
   override name = 'KernelError';
+  /**
+   * The edges a failed fillet or chamfer blames, by persistent name (ADR-0171's slice 2
+   * amendment): the engine copies them into the feature's status (`FeatureStatus.edges`).
+   */
+  edges?: BlamedEdge[];
 }
 
 /** What a mesh file isn't, in the counts `checkManifold` found (P4-06). */

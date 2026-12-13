@@ -565,6 +565,8 @@ describe('the agent tools, the rest (coverage)', () => {
     for (const [tool, args] of [
       ['set_body_appearance', { id: 'b1', color: '#000000' }],
       ['check_interference', {}],
+      ['measure', { items: [{ body: 'b1' }] }],
+      ['get_topology', { body: 'b1' }],
       ['screenshot', { bodies: [{ kind: 'body', id: 'b1' }] }],
     ] as const) {
       const reply = await runTool(tool, args, context(host));
@@ -1517,5 +1519,268 @@ describe('agent tools, round two: answers that say more (ADR-0171 §4-6)', () =>
     const reply = await run(host, 'screenshot', { bodies: [{ kind: 'body', id: 'x:0' }] });
     expect(textOf(reply)).toMatch(/^None of those bodies is shown/);
     expect(asked).toBe(0);
+  });
+});
+
+describe('agent tools, round two: measuring (ADR-0171 slice 2)', () => {
+  const run = (host: AgentHost, tool: string, args: Record<string, unknown> = {}) =>
+    runTool(tool, args, context(host));
+
+  /** A plate host whose model says it has bodies `b1:0` and `b2:0`, computed. */
+  function computedHost(statuses: Record<string, unknown> = {}) {
+    const fake = plateHost();
+    fake.model.getState().computed({
+      features: statuses as never,
+      bodies: { 'b1:0': {}, 'b2:0': {} } as Record<BodyId, unknown>,
+      doc: fake.store.getState().doc,
+    });
+    return fake;
+  }
+  const box = { min: [0, 0, 0], max: [1, 1, 1] } as const;
+  const face = (area: number) => ({
+    kind: 'face' as const,
+    area,
+    centroid: [1.00004, 2, 3] as [number, number, number],
+    bbox: box,
+    surface: 'plane' as const,
+    normal: [0, 0, 1] as [number, number, number],
+  });
+
+  it('measure refuses no item, three, a target with two geometry keys, and an unknown body', async () => {
+    const { host } = computedHost();
+    const none = await run(host, 'measure', { items: [] });
+    expect(none.result.isError).toBe(true);
+    expect(textOf(none)).toMatch(/^items: /);
+    const three = await run(host, 'measure', {
+      items: [{ body: 'b1:0' }, { body: 'b1:0' }, { body: 'b2:0' }],
+    });
+    expect(three.result.isError).toBe(true);
+    expect(textOf(three)).toMatch(/^items: /);
+    const both = await run(host, 'measure', { items: [{ body: 'b1:0', face: 'f', edge: 'e' }] });
+    expect(textOf(both)).toBe(
+      'items.0: give at most one of face, edge, edgeBetween and vertex, not face and edge.',
+    );
+    const unknown = await run(host, 'measure', { items: [{ body: 'b1:0' }, { body: 'gone:0' }] });
+    expect(unknown.result.isError).toBe(true);
+    expect(textOf(unknown)).toMatch(/^items\.1\.body: There is no body "gone:0"/);
+  });
+
+  it('measure answers the model is not computed before one is', async () => {
+    const { host } = plateHost();
+    const reply = await run(host, 'measure', { items: [{ body: 'b1:0' }] });
+    expect(textOf(reply)).toBe("The model isn't computed: check get_design's problems first.");
+  });
+
+  it('measure passes an edgeBetween on as the edge name, and answers each item with its target', async () => {
+    const { host } = computedHost();
+    const asked: unknown[] = [];
+    host.measure = async (targets) => {
+      asked.push(targets);
+      return {
+        items: [
+          {
+            kind: 'edge',
+            length: 40.12349,
+            centroid: [0, 0, 0],
+            bbox: box,
+            curve: 'line',
+            closed: false,
+          },
+          { kind: 'body', volume: 12.34567, area: 2, centroid: [0, 0, 0], bbox: box },
+        ],
+        bbox: box,
+        pair: { distance: 0.1000004, from: [0, 0, 0], to: [0.1, 0, 0], angle: 90.12349 },
+      };
+    };
+    const answer = jsonOf(
+      await run(host, 'measure', {
+        items: [{ body: 'b1:0', edgeBetween: ['top', 'front'] }, { body: 'b2:0' }],
+      }),
+    );
+    expect(asked).toEqual([
+      [
+        { kind: 'edge', body: 'b1:0', name: 'e[front|top]' },
+        { kind: 'body', body: 'b2:0' },
+      ],
+    ]);
+    expect(answer.items[0]).toMatchObject({
+      body: 'b1:0',
+      edge: 'e[front|top]',
+      edgeBetween: ['top', 'front'],
+      kind: 'edge',
+      length: 40.123,
+    });
+    expect(answer.items[1]).toMatchObject({ body: 'b2:0', kind: 'body', volume: 12.346 });
+    expect(answer.pair).toEqual({
+      distance: 0.1,
+      from: [0, 0, 0],
+      to: [0.1, 0, 0],
+      angle: 90.123,
+    });
+  });
+
+  it('measure resolves a feature id to the body it made', async () => {
+    const { host, store } = plateHost();
+    const [, extrude] = store.getState().doc.features;
+    host.model.getState().computed({
+      features: {},
+      bodies: { [`${extrude?.id}:0`]: {} } as Record<BodyId, unknown>,
+      doc: store.getState().doc,
+    });
+    const asked: unknown[] = [];
+    host.measure = async (targets) => {
+      asked.push(targets);
+      return { items: [face(1)] };
+    };
+    const answer = jsonOf(
+      await run(host, 'measure', { items: [{ body: extrude?.id, face: 'top' }] }),
+    );
+    expect(asked).toEqual([[{ kind: 'face', body: `${extrude?.id}:0`, name: 'top' }]]);
+    expect(answer.items[0]).toMatchObject({
+      body: `${extrude?.id}:0`,
+      face: 'top',
+      centroid: [1, 2, 3],
+    });
+  });
+
+  it('measure prefixes the kernel refusal with the path and points at get_topology', async () => {
+    const { host } = computedHost();
+    host.measure = async (targets) => {
+      const bad = targets.find((t) => t.kind !== 'body' && t.name === 'nope');
+      if (bad) throw new Error(`${bad.body} has no ${bad.kind} named nope.`);
+      return { items: targets.map(() => face(1)) };
+    };
+    const reply = await run(host, 'measure', {
+      items: [
+        { body: 'b1:0', face: 'top' },
+        { body: 'b2:0', face: 'nope' },
+      ],
+    });
+    expect(reply.result.isError).toBe(true);
+    expect(textOf(reply)).toBe(
+      "items.1.face: b2:0 has no face named nope. get_topology lists a body's face and edge names.",
+    );
+    // Any other failure keeps its own message.
+    host.measure = async () => {
+      throw new Error("The geometry kernel isn't ready yet.");
+    };
+    expect(textOf(await run(host, 'measure', { items: [{ body: 'b1:0' }] }))).toBe(
+      "The geometry kernel isn't ready yet.",
+    );
+  });
+
+  it('get_topology turns a two-face edge into edgeBetween, keeps faces for the rest, rounds', async () => {
+    const { host } = computedHost();
+    const asked: unknown[] = [];
+    host.topology = async (body, options) => {
+      asked.push([body, options]);
+      const edge = (name: string, faces: string[]) => ({
+        kind: 'edge' as const,
+        name,
+        faces,
+        length: 10.12349,
+        centroid: [0, 0, 0] as [number, number, number],
+        bbox: box,
+        curve: 'line' as const,
+        closed: false,
+      });
+      return {
+        counts: { faces: 2, edges: 3, vertices: 0 },
+        faces: [{ ...face(2.34567), name: 'top' }],
+        edges: [
+          edge('e[front|top]', ['front', 'top']),
+          edge('e[top]', ['top']),
+          // Several edges between the same two faces: the name carries @n, edgeBetween can't say it.
+          edge('e[front|top]@2', ['front', 'top']),
+        ],
+      };
+    };
+    const answer = jsonOf(await run(host, 'get_topology', { body: 'b1:0', edges: true }));
+    expect(asked).toEqual([['b1:0', { edges: true }]]);
+    expect(answer.body).toBe('b1:0');
+    expect(answer.counts).toEqual({ faces: 2, edges: 3, vertices: 0 });
+    expect(answer.faces[0]).toMatchObject({ name: 'top', area: 2.346, surface: 'plane' });
+    expect(answer.edges[0]).toMatchObject({
+      name: 'e[front|top]',
+      edgeBetween: ['front', 'top'],
+      length: 10.123,
+    });
+    expect(answer.edges[0].faces).toBeUndefined();
+    expect(answer.edges[1]).toMatchObject({ name: 'e[top]', faces: ['top'] });
+    expect(answer.edges[1].edgeBetween).toBeUndefined();
+    expect(answer.edges[2]).toMatchObject({ name: 'e[front|top]@2', faces: ['front', 'top'] });
+    expect(answer.edges[2].edgeBetween).toBeUndefined();
+  });
+
+  it('get_topology without edges asks for faces only, and answers over as counts', async () => {
+    const { host } = computedHost();
+    const asked: unknown[] = [];
+    host.topology = async (body, options) => {
+      asked.push([body, options]);
+      return { counts: { faces: 3000, edges: 9000, vertices: 6000 }, over: true, limit: 2000 };
+    };
+    expect(jsonOf(await run(host, 'get_topology', { body: 'b1:0' }))).toEqual({
+      body: 'b1:0',
+      counts: { faces: 3000, edges: 9000, vertices: 6000 },
+      over: true,
+      limit: 2000,
+    });
+    expect(asked).toEqual([['b1:0', undefined]]);
+    const unknown = await run(host, 'get_topology', { body: 'gone:0' });
+    expect(textOf(unknown)).toMatch(/^body: There is no body "gone:0"/);
+  });
+
+  it('shows the edges a failed feature blames in get_design, get_feature and a change answer', async () => {
+    const fake = plateHost();
+    const { host, model, store } = fake;
+    const [, extrude] = store.getState().doc.features;
+    const id = extrude?.id as string;
+    const statuses = {
+      [id]: {
+        status: 'error',
+        message: 'Edge 13 is too short.',
+        edges: [
+          { body: 'b1:0', name: 'e[front|top]', faces: ['front', 'top'], at: [1.00004, 2, 3] },
+          { body: 'b1:0', name: 'e[top]', faces: ['top'], at: [0, 0, 0] },
+        ],
+      },
+    };
+    model.getState().computed({
+      features: statuses as never,
+      bodies: {},
+      doc: store.getState().doc,
+    });
+    const blamed = [
+      { body: 'b1:0', edge: 'e[front|top]', edgeBetween: ['front', 'top'], at: [1, 2, 3] },
+      { body: 'b1:0', edge: 'e[top]', at: [0, 0, 0] },
+    ];
+    const design = jsonOf(await run(host, 'get_design'));
+    const entry = design.timeline.find((f: { id: string }) => f.id === id);
+    expect(entry).toMatchObject({ message: 'Edge 13 is too short.', edges: blamed });
+    expect(jsonOf(await run(host, 'get_feature', { id }))).toMatchObject({
+      message: 'Edge 13 is too short.',
+      edges: blamed,
+    });
+    const changed = jsonOf(await run(host, 'set_parameter', { name: 'w', expression: '1 mm' }));
+    expect(changed.problems).toEqual([expect.objectContaining({ id, edges: blamed })]);
+    // A feature that isn't failing shows none, even if its status still has them.
+    model.getState().computed({
+      features: { [id]: { ...statuses[id], status: 'ok' } } as never,
+      bodies: {},
+      doc: store.getState().doc,
+    });
+    const ok = jsonOf(await run(host, 'get_design'));
+    expect(ok.timeline.find((f: { id: string }) => f.id === id).edges).toBeUndefined();
+  });
+
+  it('measure and get_topology are read tools: no undo step, no new revision', async () => {
+    const { host, store } = computedHost();
+    host.topology = async () => ({ counts: { faces: 0, edges: 0, vertices: 0 }, faces: [] });
+    const before = jsonOf(await run(host, 'get_design')).revision;
+    const undo = store.getState().undoLabel;
+    await run(host, 'get_topology', { body: 'b1:0' });
+    await run(host, 'measure', { items: [{ body: 'b1:0' }] });
+    expect(store.getState().undoLabel).toBe(undo);
+    expect(jsonOf(await run(host, 'get_design')).revision).toBe(before);
   });
 });

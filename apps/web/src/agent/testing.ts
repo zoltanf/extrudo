@@ -50,6 +50,20 @@ export function fakeHost(
       },
     ],
     interference: async () => [],
+    measure: async (targets) => ({
+      items: targets.map((t) =>
+        t.kind === 'body'
+          ? {
+              kind: 'body' as const,
+              volume: 1,
+              area: 1,
+              centroid: [0, 0, 0] as [number, number, number],
+              bbox: { min: [0, 0, 0], max: [1, 1, 1] },
+            }
+          : { kind: 'vertex' as const, point: [0, 0, 0], bbox: { min: [0, 0, 0], max: [0, 0, 0] } },
+      ),
+    }),
+    topology: async () => ({ counts: { faces: 0, edges: 0, vertices: 0 }, faces: [] }),
     resolveAnnotation: async () => undefined,
     snapshot: async () => new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }),
     commands: () => [

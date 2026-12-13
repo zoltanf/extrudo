@@ -111,6 +111,7 @@ export * from './sketch/text-layout';
 export * from './split-body';
 export {
   type AnnotationReport,
+  type BlamedEdge,
   createDocumentStore,
   createModelStore,
   createSessionStore,

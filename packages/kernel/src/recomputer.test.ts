@@ -202,6 +202,8 @@ function bind(service: KernelService) {
     describeBodies: service.describeBodies.bind(service),
     exportScad: service.exportScad.bind(service),
     inspect: service.inspect.bind(service),
+    inspectNamed: service.inspectNamed.bind(service),
+    topology: service.topology.bind(service),
     interference: service.interference.bind(service),
     resolveJoint: service.resolveJoint.bind(service),
     resolveAnnotation: service.resolveAnnotation.bind(service),
