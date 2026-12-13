@@ -28,11 +28,16 @@ export function fakeHost(
     model,
     apply(commands: readonly Command<unknown>[]) {
       store.getState().beginTransaction(commands[0]?.label ?? '');
-      for (const command of commands) {
-        applied.push(command.label);
-        store.getState().dispatch(command);
+      try {
+        for (const command of commands) {
+          applied.push(command.label);
+          store.getState().dispatch(command);
+        }
+        store.getState().commitTransaction();
+      } catch (error) {
+        store.getState().cancelTransaction();
+        throw error;
       }
-      store.getState().commitTransaction();
     },
     ready: async () => {},
     bodies: async () => [

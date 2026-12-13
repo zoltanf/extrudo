@@ -101,8 +101,11 @@ export interface AgentHost {
   undo(): void;
   redo(): void;
   save(): Promise<void>;
-  /** The visible bodies (or all) as a file's bytes. */
-  exportModel(format: AgentExportFormat): Promise<Uint8Array>;
+  /**
+   * The bodies as a file's bytes: exactly `bodies` (ids, hidden ones included) when given,
+   * else the visible ones (all when none is).
+   */
+  exportModel(format: AgentExportFormat, bodies?: readonly string[]): Promise<Uint8Array>;
   /** The kernel the sheet tools use; undefined while it isn't there. */
   sheetKernel(): AgentSheetKernel | undefined;
   /** What the export dialog fills fields with: the newest version, the filament's density. */
@@ -115,6 +118,19 @@ export interface AgentHost {
     paper: { width: number; height: number },
     size: number,
   ): Promise<Blob | null>;
+}
+
+/**
+ * The bodies an export takes: `ids` when given (hidden ones included), else the shown ones,
+ * else all (as the Export dialog starts). Both the shell's host and the tool's answer use it.
+ */
+export function exportedEntries<T extends { id: string; display: string }>(
+  entries: readonly T[],
+  ids?: readonly string[],
+): T[] {
+  if (ids) return entries.filter((e) => ids.includes(e.id));
+  const shown = entries.filter((e) => e.display !== 'hidden');
+  return shown.length > 0 ? shown : [...entries];
 }
 
 /** The open design's host, while one is open. */

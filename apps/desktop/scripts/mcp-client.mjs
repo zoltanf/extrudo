@@ -4,7 +4,10 @@
  * Extrudo with the token, lists the tools, finds the skill (`skills/list`,
  * `skill://extrudo/SKILL.md`, `get_skill`), makes a design, adds a sketch and
  * an extrude of it, sets a parameter and reads the new body's volume, checks
- * the timeline, and undoes the parameter change.
+ * the timeline, and undoes the parameter change. Then the round-two tools
+ * (ADR-0171): parameters in groups, a feature put `before` another, moving
+ * features and the marker, curves with their geometry, an export of named
+ * bodies.
  *
  *   node apps/desktop/scripts/mcp-client.mjs --url http://127.0.0.1:7474/mcp --token <hex>
  *   node apps/desktop/scripts/mcp-client.mjs --launch [--port 7491] [--keep]
@@ -112,6 +115,11 @@ async function run(url, token) {
     'get_design',
     'add_feature',
     'set_parameter',
+    'set_parameters',
+    'remove_parameter',
+    'rename_parameter',
+    'move_feature',
+    'move_marker',
     'get_bodies',
     'list_annotations',
     'get_skill',
@@ -197,12 +205,13 @@ async function run(url, token) {
     writeFileSync(join(shots, 'plan.png'), Buffer.from(plan.content[0].data, 'base64'));
   }
   // The peg and the plate don't overlap; a box through the plate does (#89).
-  check((await callJson(client, 'check_interference')).length === 0, 'no bodies overlap');
+  const clear = await callJson(client, 'check_interference');
+  check(clear.interferences.length === 0 && clear.checked.length === 2, 'no bodies overlap');
   await callJson(client, 'add_feature', {
     type: 'box',
     inputs: { length: '10 mm', width: '10 mm', height: '10 mm', x: '20 mm', y: '10 mm' },
   });
-  const overlaps = await callJson(client, 'check_interference');
+  const overlaps = (await callJson(client, 'check_interference')).interferences;
   check(
     overlaps.length === 1 && Math.abs(overlaps[0].volume - 500) < 0.01,
     `a box through the plate overlaps it by ${overlaps[0]?.volume} mm³`,
@@ -214,7 +223,63 @@ async function run(url, token) {
     (await callJson(client, 'get_bodies')).find((b) => b.id === plate)?.color === '#d04020',
     'get_bodies shows the colour',
   );
+  await roundTwo(client, plate);
   await client.close();
+}
+
+/** ADR-0171: what an agent building a larger model needs. */
+async function roundTwo(client, plate) {
+  // Parameters in groups, made in one step; one used by another.
+  const made = await callJson(client, 'set_parameters', {
+    parameters: [
+      { name: 'rib', expression: '3 mm', group: 'Ribs', comment: 'Rib thickness' },
+      { name: 'rib2', expression: 'rib * 2', group: 'Ribs' },
+    ],
+  });
+  check(made.done === 'Agent: Set 2 parameters', `set_parameters: ${made.done}`);
+  check(typeof made.revision === 'number', `the answer carries revision ${made.revision}`);
+  const design = await callJson(client, 'get_design');
+  check(
+    design.parameters.find((p) => p.name === 'rib2')?.group === 'Ribs',
+    'get_design lists the parameter group',
+  );
+  const refused = await client.callTool({ name: 'remove_parameter', arguments: { name: 'rib' } });
+  check(
+    refused.isError && /used by `rib2`/.test(textOf(refused)),
+    `a used parameter: ${textOf(refused)}`,
+  );
+  await call(client, 'rename_parameter', { name: 'rib2', newName: 'rib_double' });
+  await call(client, 'remove_parameter', { name: 'rib_double' });
+  await call(client, 'remove_parameter', { name: 'rib' });
+  // A sketch before the plate's sketch, then the order after a move.
+  const first = design.timeline[0].id;
+  const early = (
+    await callJson(client, 'add_sketch', {
+      plane: 'xy',
+      shapes: [
+        { shape: 'rectangle', from: [0, 0], to: [40, 20] },
+        { shape: 'circle', center: [100, 5], diameter: 8 },
+      ],
+      before: first,
+    })
+  ).result;
+  check(early.curves.filter((c) => c.shape === 0).length === 4, 'a rectangle has four curves');
+  check(early.curves.find((c) => c.shape === 1)?.radius === 4, 'a circle has its radius');
+  let order = (await callJson(client, 'get_design')).timeline;
+  check(order[0].id === early.id, `before: ${order.map((f) => f.name).join(', ')}`);
+  const moved = await callJson(client, 'move_feature', { id: early.id, after: first });
+  check(moved.result.index === 1, `move_feature: now at ${moved.result.index}`);
+  order = (await callJson(client, 'get_design')).timeline;
+  const last = order.at(-1).id;
+  const marker = await callJson(client, 'move_marker', { before: last });
+  check(marker.result.rolledBack.length === 1, 'move_marker rolls the last feature back');
+  await call(client, 'move_marker', { after: last });
+  // Export of one named body: the answer names it.
+  const exported = await call(client, 'export', {
+    format: 'stl',
+    bodies: [{ kind: 'body', id: plate }],
+  });
+  check(/^Exported .* as STL: /.test(exported), `export: ${exported.split('\n')[0]}`);
 }
 
 /**
