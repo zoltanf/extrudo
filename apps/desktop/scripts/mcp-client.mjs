@@ -121,6 +121,8 @@ async function run(url, token) {
     'move_feature',
     'move_marker',
     'edit_sketch',
+    'measure',
+    'get_topology',
     'get_bodies',
     'list_annotations',
     'get_skill',
@@ -226,6 +228,7 @@ async function run(url, token) {
   );
   await roundTwo(client, plate);
   await sketchEdits(client);
+  await measuring(client, plate);
   await client.close();
 }
 
@@ -316,6 +319,42 @@ async function roundTwo(client, plate) {
     bodies: [{ kind: 'body', id: plate }],
   });
   check(/^Exported .* as STL: /.test(exported), `export: ${exported.split('\n')[0]}`);
+}
+
+/** ADR-0171 slice 2: measuring by name. The plate is 40 × 20 × 5 mm. */
+async function measuring(client, plate) {
+  const topology = await callJson(client, 'get_topology', { body: plate, edges: true });
+  check(topology.counts.faces === 6 && topology.faces.length === 6, 'get_topology: six faces');
+  check(
+    topology.edges.length === 12 && topology.edges.every((e) => e.edgeBetween?.length === 2),
+    'get_topology: twelve edges, each between two faces',
+  );
+  const side = (x) => topology.faces.find((f) => f.normal?.[0] === x)?.name;
+  const width = await callJson(client, 'measure', {
+    items: [
+      { body: plate, face: side(1) },
+      { body: plate, face: side(-1) },
+    ],
+  });
+  check(
+    width.pair.distance === 40,
+    `measure: the two end faces are ${width.pair.distance} mm apart`,
+  );
+  const length = await callJson(client, 'measure', {
+    items: [{ body: plate, edgeBetween: topology.edges[0].edgeBetween }],
+  });
+  check(
+    length.items[0].length > 0,
+    `measure: an edge by its two faces is ${length.items[0].length} mm`,
+  );
+  const refused = await client.callTool({
+    name: 'measure',
+    arguments: { items: [{ body: plate, face: 'nope' }] },
+  });
+  check(
+    refused.isError && /^items\.0\.face: .*get_topology lists/.test(textOf(refused)),
+    `measure refuses an unknown face: ${textOf(refused)}`,
+  );
 }
 
 /**

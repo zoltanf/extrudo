@@ -103,6 +103,8 @@ function setupDrag(options: {
   box?: boolean;
   takes?: boolean;
   dragEnd?: boolean;
+  /** What an orbit from the pointer turns about, as the view offers it (`pivotAt`). */
+  pivot?: [number, number, number];
 }) {
   const el = Object.assign(new EventTarget(), {
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 300 }),
@@ -110,7 +112,10 @@ function setupDrag(options: {
   }) as unknown as HTMLElement;
   const win = new EventTarget();
   const log: string[] = [];
-  let view = { orientation: [0, 0, 0, 1] as [number, number, number, number] };
+  let view = {
+    target: [0, 0, 0] as readonly [number, number, number],
+    orientation: [0, 0, 0, 1] as [number, number, number, number],
+  };
   const viewport = {
     getState: () => ({
       preset: options.preset ?? 'slicer',
@@ -120,6 +125,12 @@ function setupDrag(options: {
         view = v;
         log.push('view');
       },
+      ...(options.pivot && {
+        pivotAt: (x: number, y: number, size: { width: number; height: number }) => {
+          log.push(`pivot ${x},${y} in ${size.width}x${size.height}`);
+          return options.pivot;
+        },
+      }),
     }),
     subscribe: () => () => {},
   } as unknown as ViewportStore;
@@ -174,6 +185,23 @@ describe('a free left-drag in the Slicer preset', () => {
     const { log, drag } = setupDrag({ dragEnd: false });
     drag();
     expect(log).toEqual(['dragStart', 'nav orbit', 'view', 'view', 'nav undefined']);
+  });
+
+  it("turns about the view's pivot for the press, asked once (ADR-0008, 2026-12-13)", () => {
+    const { log, drag, view } = setupDrag({ box: true, pivot: [0, 0, -50] });
+    drag();
+    expect(log).toEqual([
+      'dragStart',
+      'pivot 20,30 in 400x300',
+      'nav orbit',
+      'view',
+      'view',
+      'nav undefined',
+    ]);
+    // The target swung around the pivot, staying as far from it.
+    const [x, y, z] = view().target;
+    expect(view().target).not.toEqual([0, 0, 0]);
+    expect(Math.hypot(x, y, z + 50)).toBeCloseTo(50, 9);
   });
 
   it('keeps the box with Shift, Ctrl or ⌘ (add to the selection)', () => {

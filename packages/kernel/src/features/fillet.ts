@@ -10,6 +10,7 @@ import { FilletError, type FilletProblem, KernelError, type ShapeHandle } from '
 import type { TopoNames } from '../naming/names';
 import { type NamedShape, withHistory } from '../naming/ops';
 import type { EvalContext, FeatureOutput, KernelFeatureDefinition } from '../recompute/types';
+import { blamedEdges, withEdges } from './blamed-edges';
 import { edgeResolver } from './lost-edges';
 import {
   buildRound,
@@ -152,6 +153,8 @@ function evaluateFillet(ctx: EvalContext<FilletInputs>): FeatureOutput {
   const made = new Map<BodyId, NamedShape>();
   for (const [body, picks] of byBody) {
     const shape = ctx.bodies.get(body) as ShapeHandle;
+    // Edges of this body by name, for the status (ADR-0171).
+    const edgesOf = (indices: readonly number[]) => blamedEdges(ctx, body, shape, indices);
     const build = (kept: readonly EdgePick[]): ReturnType<typeof kernel.fillet> =>
       variable
         ? kernel.filletVariable(
@@ -174,7 +177,7 @@ function evaluateFillet(ctx: EvalContext<FilletInputs>): FeatureOutput {
         skip,
         budget,
         cost: (error) => (error instanceof FilletError ? diagnosisCost(error.problems) : 1),
-        warn: (message) => ctx.warn(message),
+        warn: (message, left) => ctx.warn(message, left && edgesOf(left.map((p) => p.index))),
         limit: (error) => filletLimit(error, picks),
         stuck: (error) => stuckEdges(error),
         under: (pick, factor) => ({
@@ -188,7 +191,10 @@ function evaluateFillet(ctx: EvalContext<FilletInputs>): FeatureOutput {
     } catch (error) {
       if (error instanceof FilletError) {
         const message = filletMessage(error, picks);
-        throw new KernelError(budget.cutShort ? `${message} ${CUT_SHORT}` : message);
+        throw withEdges(
+          new KernelError(budget.cutShort ? `${message} ${CUT_SHORT}` : message),
+          edgesOf(filletBlamed(error, picks)),
+        );
       }
       throw error;
     }
@@ -235,6 +241,24 @@ function setRadii(ctx: EvalContext<FilletInputs>, set: FilletSet): [number, numb
 /** Whether two picks of the same edge would round it the same way. */
 function sameRadii(pick: EdgePick, radii: readonly [number, number]): boolean {
   return Math.abs(pick.radius - radii[0]) < 1e-9 && Math.abs(pick.radiusEnd - radii[1]) < 1e-9;
+}
+
+/**
+ * The edges a fillet failure blames, for `FeatureStatus.edges` (ADR-0171): each
+ * `too-large`, `unfilletable` or `mixed-radii` chain, the edge its sentence
+ * names first, then the rest of the chain.
+ */
+function filletBlamed(error: FilletError, picks: readonly EdgePick[]): number[] {
+  return error.problems.flatMap((problem) => {
+    if (
+      problem.kind !== 'too-large' &&
+      problem.kind !== 'unfilletable' &&
+      problem.kind !== 'mixed-radii'
+    )
+      return [];
+    const named = problem.edges.find((e) => picks.some((p) => p.index === e));
+    return named === undefined ? problem.edges : [named, ...problem.edges];
+  });
 }
 
 // ----------------------------------------------------------------- messages

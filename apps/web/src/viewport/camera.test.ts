@@ -103,6 +103,34 @@ describe('orbit and turn', () => {
     expect(v.size).toBe(80);
   });
 
+  it('about a pivot, keeps the pivot where it shows and its depth, in both projections', () => {
+    const v0 = { ...view([1, -1, 1], 80, [5, 6, 7]), shift: 0.2 };
+    const pivot: Vec3 = [20, -3, 12];
+    const v = orbit(v0, 0.6, -0.4, pivot);
+    expect(v.size).toBe(80);
+    expect(v.shift).toBe(0.2);
+    // The same orientation as an orbit about the target.
+    expect(v.orientation).toEqual(orbit(v0, 0.6, -0.4).orientation);
+    for (const projection of ['perspective', 'orthographic'] as const) {
+      const before = viewProject(v0, projection, 1.5, pivot);
+      const after = viewProject(v, projection, 1.5, pivot);
+      expect(after?.[0]).toBeCloseTo(before?.[0] ?? Number.NaN, 9);
+      expect(after?.[1]).toBeCloseTo(before?.[1] ?? Number.NaN, 9);
+      const depth = (w: View) =>
+        new Vector3(...pivot).sub(cameraPosition(w, projection)).dot(viewDirection(w));
+      expect(depth(v)).toBeCloseTo(depth(v0), 9);
+    }
+    // The target swung around the pivot: as far from it as before.
+    const span = (w: View) => new Vector3(...w.target).distanceTo(new Vector3(...pivot));
+    expect(span(v)).toBeCloseTo(span(v0), 9);
+    expect(v.target).not.toEqual(v0.target);
+  });
+
+  it('about the target as the pivot, leaves the target alone', () => {
+    const v0 = view([1, -1, 1], 80, [5, 6, 7]);
+    near(orbit(v0, 0.3, -0.7, v0.target).target, [5, 6, 7], 9);
+  });
+
   it('rolls about the view axis', () => {
     const v = turn(view([0, 0, 1]), 'z', Math.PI / 2);
     near(basis(v).back, [0, 0, 1]);
@@ -158,6 +186,37 @@ describe('zoomAt', () => {
     const p0 = cameraPosition(v0, 'perspective').sub(anchor).normalize();
     const p1 = cameraPosition(v, 'perspective').sub(anchor).normalize();
     near(p1, [p0.x, p0.y, p0.z]);
+  });
+
+  it('with an anchor, keeps that world point in place at any depth and closes in on it', () => {
+    const v0 = { ...view([1, -1, 1], 100, [5, 6, 7]), shift: -0.1 };
+    // Off the target plane: nearer the camera than the target.
+    const anchor: Vec3 = [30, -20, 25];
+    const v = zoomAt(v0, 0.5, [0.9, 0.9], 1.3, anchor);
+    expect(v.size).toBe(50);
+    expect(v.shift).toBe(-0.1);
+    for (const projection of ['perspective', 'orthographic'] as const) {
+      const before = viewProject(v0, projection, 1.3, anchor);
+      const after = viewProject(v, projection, 1.3, anchor);
+      expect(after?.[0]).toBeCloseTo(before?.[0] ?? Number.NaN, 9);
+      expect(after?.[1]).toBeCloseTo(before?.[1] ?? Number.NaN, 9);
+    }
+    // The target and the perspective camera both come half-way to the anchor.
+    near(v.target, [17.5, -7, 16], 9);
+    const a = new Vector3(...anchor);
+    const d0 = cameraPosition(v0, 'perspective').distanceTo(a);
+    expect(cameraPosition(v, 'perspective').distanceTo(a)).toBeCloseTo(d0 / 2, 9);
+  });
+
+  it('with an anchor on the target plane under the cursor, zooms as without one', () => {
+    const v0 = view([0, 0, 1], 100, [1, 2, 3]);
+    const ndc: [number, number] = [0.5, -0.25];
+    const { right, up } = basis(v0);
+    const on = new Vector3(...v0.target)
+      .addScaledVector(right, (ndc[0] * 100 * 2) / 2)
+      .addScaledVector(up, (ndc[1] * 100) / 2);
+    const plain = zoomAt(v0, 0.8, ndc, 2);
+    near(zoomAt(v0, 0.8, ndc, 2, [on.x, on.y, on.z]).target, plain.target, 9);
   });
 
   it('clamps the size', () => {

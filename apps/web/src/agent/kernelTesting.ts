@@ -9,7 +9,13 @@
 import type { BodyId, Command, ExtrudoDocument, FeatureId, SketchReport } from '@extrudo/core';
 import { CommandError, isConstructionType, setSketchGeometry } from '@extrudo/core';
 import { interferences, Kernel } from '@extrudo/kernel';
-import { kernelFeatures, loadOcct, RecomputeEngine } from '@extrudo/kernel/node';
+import {
+  bodyTopology,
+  inspectShapes,
+  kernelFeatures,
+  loadOcct,
+  RecomputeEngine,
+} from '@extrudo/kernel/node';
 import { loadPlanegcs, SketchSolver } from '@extrudo/sketch';
 import { SketchSettleError, settleSketches } from '@extrudo/sketch/inference';
 import { bodyEntries } from '../shell/bodies';
@@ -130,6 +136,24 @@ export async function kernelHost(doc: ExtrudoDocument, designId = doc.id) {
         return { id: id as BodyId, shape };
       }),
     );
+
+  // Measuring by name, as `KernelService.inspectNamed` and `topology` do on the engine's bodies.
+  host.measure = async (targets) =>
+    inspectShapes(
+      kernel,
+      targets.map((target) => {
+        const { shape } = engine.namedBody(target.body);
+        const index =
+          target.kind === 'body' ? 0 : engine.indexOfName(target.body, target.kind, target.name);
+        return { body: shape, target: { kind: target.kind, body: target.body, index } };
+      }),
+    );
+  host.topology = async (body, options = {}) => {
+    const { shape, names, description } = engine.namedBody(body);
+    return bodyTopology(kernel, body, shape, names, description, {
+      ...(options.edges && { edges: true }),
+    });
+  };
 
   // The sheet tools' kernel: the engine's sheet calls, as the app's `Recomputer` answers them.
   const sheetKernel: AgentSheetKernel = {

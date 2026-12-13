@@ -21,6 +21,7 @@ import {
   type AnnotationId,
   type AnnotationReport,
   type AttachmentId,
+  type BlamedEdge,
   type BodyId,
   type EvaluateResult,
   type ExtrudoDocument,
@@ -350,6 +351,33 @@ export class RecomputeEngine {
     if (id === undefined) return undefined;
     const fingerprint = fingerprintOf(this.#describe(shape), names, kind, at);
     return { kind, id, fingerprint };
+  }
+
+  /**
+   * A body of the last finished recompute (the bodies at the marker) with its
+   * naming table and description (ADR-0171's slice 2 amendment): what measuring
+   * by persistent name reads. The shape stays the cache's: don't release it. A
+   * `KernelError` when the model has no such body.
+   */
+  namedBody(body: BodyId): { shape: ShapeHandle; names: TopoNames; description: ShapeDescription } {
+    const shape = this.#latest.get(body);
+    if (shape === undefined) throw new KernelError(`There is no body ${body}.`);
+    const names = this.#names.get(shape) ?? { faces: [], edges: [], vertices: [] };
+    return { shape, names, description: this.#describe(shape) };
+  }
+
+  /**
+   * The sub-shape index of a body's face, edge or vertex by its persistent name,
+   * in the body of the last finished recompute, as `reference` reads names. A
+   * `KernelError` that says which when there is no such body or name.
+   */
+  indexOfName(body: BodyId, kind: SubShapeKind, name: string): number {
+    const shape = this.#latest.get(body);
+    if (shape === undefined) throw new KernelError(`There is no body ${body}.`);
+    const names = this.#names.get(shape);
+    const at = names ? namesOf(names, kind).indexOf(name) : -1;
+    if (at < 0) throw new KernelError(`${body} has no ${kind} named ${name}.`);
+    return at;
   }
 
   /**
@@ -1548,6 +1576,8 @@ export class RecomputeEngine {
     }
     const describe = (shape: ShapeHandle) => this.#describe(shape);
     const files = this.#files(doc);
+    // The edges warnings left out, by name (ADR-0171): `FeatureStatus.edges`.
+    const blamed: BlamedEdge[] = [];
     const ctx: EvalContext = {
       kernel,
       ...(touched && { touched }),
@@ -1559,8 +1589,9 @@ export class RecomputeEngine {
       names: bodyNames,
       describe,
       resolve,
-      warn(message) {
+      warn(message, edges) {
         warnings.push(message);
+        if (edges) blamed.push(...edges);
       },
       value(input) {
         const value = values[input];
@@ -1589,7 +1620,13 @@ export class RecomputeEngine {
       this.#checkNames(output, bodies);
       this.#checkSound(output, bodies, feature, definition, ctx.warn);
       const all = [...new Set([...warnings, ...(output.warnings ?? [])])];
-      status = all.length ? { status: 'warning', message: all.join(' ') } : { status: 'ok' };
+      status = all.length
+        ? {
+            status: 'warning',
+            message: all.join(' '),
+            ...(blamed.length > 0 && { edges: uniqueEdges(blamed) }),
+          }
+        : { status: 'ok' };
     } catch (error) {
       // A WASM abort kills the kernel; the service turns it into a crash.
       if (error instanceof WebAssembly.RuntimeError) throw error;
@@ -1600,6 +1637,9 @@ export class RecomputeEngine {
       status = {
         status: 'error',
         message: error instanceof KernelError ? message : `Internal error: ${message}`,
+        ...(error instanceof KernelError &&
+          error.edges &&
+          error.edges.length > 0 && { edges: error.edges }),
       };
       output = undefined;
     }
@@ -2535,4 +2575,15 @@ function withIgnored(status: FeatureStatus, ignored: readonly string[]): Feature
   const note = `This version of Extrudo doesn't know ${ignored.length === 1 ? 'the input' : 'the inputs'} ${ignored.map((n) => `"${n}"`).join(', ')} and left ${ignored.length === 1 ? 'it' : 'them'} out.`;
   const message = status.status === 'warning' ? `${status.message} ${note}` : note;
   return { ...status, status: 'warning', message };
+}
+
+/** Edges once each (by body and name), in the order first given. */
+function uniqueEdges(edges: readonly BlamedEdge[]): BlamedEdge[] {
+  const seen = new Set<string>();
+  return edges.filter((edge) => {
+    const key = `${edge.body} ${edge.name}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }

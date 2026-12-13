@@ -39,8 +39,9 @@ parameter names: `'40 mm'`, `'width / 2'`, `'2 * wall + 0.4 mm'`.
    after the recompute, and the design's `revision` (see below).
 4. **Check after each change.** Read `problems`; call `get_design` when unsure,
    and `screenshot` to see the part. `get_bodies` gives each body's volume and
-   bounding box, which is the quickest way to confirm a size; pictures are for
-   shape, not size. Check with targeted views: `screenshot` takes a `view`
+   bounding box, which is the quickest way to confirm a size, and `measure`
+   the distance between two faces or bodies (see "Measuring"); pictures are
+   for shape, not size. Check with targeted views: `screenshot` takes a `view`
    (`'top'`, `'front'`, … or a direction), `bodies` to show only some, a
    `section` to look inside (`{ "plane": "xy", "offset": "10 mm" }` with
    `view: "top"` is a floor plan), `overlays: false` and a `size` up to 1536.
@@ -181,6 +182,36 @@ names, never from an index or a position:
 Feature ids come from the answers (`add_feature` returns `[{ id, name }]`) and
 from `get_design`'s timeline.
 
+## Measuring
+
+`measure` answers what a picture can't: sizes, gaps and angles, exact, in mm.
+Its targets are named, never numbered:
+
+- **Names come from `get_topology { body }`**: the body's faces, each with its
+  name, surface (`plane`, `cylinder`, …) and measure (area, centroid, a plane's
+  `normal`, a cylinder's `axis` and `radius`). With `edges: true` every edge
+  too, each with its length and the two faces it lies between as `edgeBetween`
+  (or `faces`, when it isn't between exactly two). `get_feature` and
+  `list_annotations` give names as well. A body with more than 2000 faces and
+  edges answers only `counts` and `over: true`: ask without `edges`, or measure
+  a face you know by name.
+- **`measure { items }` takes one or two**: `{ "body": "<id>" }` alone is the
+  body (volume, area, box); add one of `face`, `edge`, `edgeBetween: [f, f]`
+  or `vertex` for a part of it. Two faces give the width or gap between them
+  (`pair.distance`, with the two closest points and the `angle`), two bodies
+  the clearance (`0` when they touch). No free point in space: pick a vertex
+  or measure from a face.
+- **A name that isn't there is refused with its place** (`items.1.face: …`):
+  names change when the model does, so read `get_topology` again after a
+  change instead of reusing old ones.
+- **A failed or shortened fillet or chamfer names its edges**: the feature's
+  entry in `problems` (and `get_design`, `get_feature`) has `edges: [{ body,
+  edge, edgeBetween?, at }]`, `at` the edge's midpoint in world mm. Pass
+  `edgeBetween` straight to `edit_feature`, or `measure` the `edge`, to see
+  how long it is before choosing a smaller distance. The message
+  ("Edge 13 …") counts as the app's selection list does: use `edges`, not the
+  number.
+
 ## How bodies look
 
 `set_body_appearance` gives a body (its id from `get_bodies`) a colour
@@ -281,4 +312,4 @@ file's path and the names of the bodies written.
 - `references/api.md`: every feature type, its inputs and its faces.
 - `references/examples.md`: worked examples, as the exact tool calls: a box
   with a lid, parameters in groups with a feature put before another, a
-  parametric bracket, and notes on it.
+  parametric bracket, notes on it, and checking a fit gap with `measure`.

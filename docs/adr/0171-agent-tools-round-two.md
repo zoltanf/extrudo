@@ -126,8 +126,22 @@ name, and the agent tools on top of them.
 4. **No facade change**: everything is built from `describe`, `properties`, `surfaceGeometry`,
    `edgeGeometry` and `closestPoints`. A free point as a measuring target is left out unless the
    kernel can already make a vertex shape without one.
-5. The agent tools (`measure`, a body's faces, `problems` entries with their edges) are slice 2's
-   second half and land after slice 1.
+5. **The agent tools** (`apps/web/src/agent/`), read tools: no undo step, no `revision` bump.
+   - `measure { items }`, one or two targets `{ body, face | edge | edgeBetween: [f, f] | vertex }`
+     (names; none of the four measures the body; a feature id stands for the body it made; no
+     free point). It answers the kernel's `Inspection` with its field names, rounded to 3
+     decimals, each item prefixed with its `body` and the name given (`face`, `edge` with
+     `edgeBetween` if given, `vertex`): `{ items, bbox?, pair? }`, `pair` being the distance
+     with its two points, the angle and the centre distance (two bodies: the clearance). A name
+     the body doesn't have is refused with its input path (`items.1.face: …`) and "get_topology
+     lists a body's face and edge names."
+   - `get_topology { body, edges? }` answers `{ body, counts, faces, edges? }`, each with its
+     `name` and measure; an edge also has `edgeBetween: [f, f]` when it lies between exactly two
+     faces and its name is the one they make (else `faces`: an edge with `@n` on its name can't
+     be said as `edgeBetween`). Past the limit: `{ body, counts, over: true, limit }`.
+   - Failed or shortened fillets and chamfers show `edges: [{ body, edge, edgeBetween?, at }]` in
+     their timeline entry (`get_design`, `get_feature`, every change's `problems`); the message
+     is unchanged.
 
 ## Amendment (slice 3, 2026-12-13): editing a sketch, and what is still free
 

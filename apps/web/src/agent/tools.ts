@@ -33,6 +33,7 @@ import {
   annotationAnchorProblem,
   annotationByNumber,
   annotationEntityPoint,
+  type BodyId,
   type ClearableBodyField,
   type Command,
   CommandError,
@@ -88,6 +89,7 @@ import {
   updateParameter,
   updateSketchDimension,
 } from '@extrudo/core';
+import type { NamedTarget } from '@extrudo/kernel';
 import { emptyAdd } from '@extrudo/sketch/build';
 import { collapses } from '@extrudo/sketch/inference';
 import { profilesRefusal } from '@extrudo/sketch/profiles';
@@ -105,11 +107,14 @@ import {
   type AgentContext,
   BUSY,
   change,
+  edgeBetweenOf,
   failure,
   json,
   liveBodies,
   refusal,
   resolveBodyRefs,
+  round3,
+  roundDeep,
   text,
   timeline,
 } from './change';
@@ -240,8 +245,6 @@ export function plainInput(input: FeatureInputs[string]): unknown {
       return input;
   }
 }
-
-const round3 = (n: number) => Math.round(n * 1000) / 1000 + 0;
 
 /**
  * A sketch's profiles and regions (`regionsOf`); none, and `problem` saying
@@ -390,6 +393,7 @@ function featureDetail(host: AgentHost, id: string) {
     name: feature.name,
     status: status?.status,
     ...(status?.message && { message: status.message }),
+    ...(status?.edges && { edges: status.edges }),
     ...(meshToSolid && { meshToSolid }),
     suppressed: feature.suppressed,
   };
@@ -1406,6 +1410,56 @@ type Handler<T extends ToolName> = (
   host: AgentHost | undefined,
 ) => Promise<AgentReply> | AgentReply;
 
+const NO_MODEL = "The model isn't computed: check get_design's problems first.";
+
+/** A body reference (id, or the feature that made one body) as the id the kernel knows. */
+function bodyId(
+  host: AgentHost,
+  live: ReadonlySet<string>,
+  body: string,
+  /** The path to the object that holds the body, for a refusal (it adds `.body`). */
+  prefix: readonly (string | number)[] = [],
+): string {
+  const { doc } = host.store.getState();
+  const wrapped = { body: { kind: 'body', id: body } };
+  const resolved = resolveBodyRefs(wrapped, live, doc, prefix) as typeof wrapped;
+  return resolved.body.id;
+}
+
+/** The input path of a `measure` item (built with `join`, so the settings inventory never reads it as a preference key). */
+const itemPath = (...parts: (string | number)[]) => ['items', ...parts].join('.');
+
+/** One of `measure`'s items as the kernel's target, with the names its answer carries. */
+function measureTarget(
+  host: AgentHost,
+  live: ReadonlySet<string>,
+  item: ToolInput<'measure'>['items'][number],
+  index: number,
+): { target: NamedTarget; key: string; answers: Record<string, unknown> } {
+  const keys = (['face', 'edge', 'edgeBetween', 'vertex'] as const).filter(
+    (k) => item[k] !== undefined,
+  );
+  if (keys.length > 1) {
+    throw new CommandError(
+      `${itemPath(index)}: give at most one of face, edge, edgeBetween and vertex, not ${keys.join(' and ')}.`,
+    );
+  }
+  const body = bodyId(host, live, item.body, ['items', index]) as BodyId;
+  const key = keys[0];
+  if (key === undefined) return { target: { kind: 'body', body }, key: 'body', answers: { body } };
+  if (key === 'edgeBetween') {
+    const faces = item.edgeBetween as [string, string];
+    const name = edgeName(faces);
+    return {
+      target: { kind: 'edge', body, name },
+      key,
+      answers: { body, edge: name, edgeBetween: faces },
+    };
+  }
+  const name = item[key] as string;
+  return { target: { kind: key, body, name }, key, answers: { body, [key]: name } };
+}
+
 /** `host` is defined for every tool but list_designs, new_design, open_design and get_skill. */
 const need = (host: AgentHost | undefined): AgentHost => host as AgentHost;
 
@@ -1462,7 +1516,7 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
     const h = need(host);
     await settled(h, ctx.settleMs);
     const live = liveBodies(h);
-    if (!live) return failure("The model isn't computed: check get_design's problems first.");
+    if (!live) return failure(NO_MODEL);
     const { doc } = h.store.getState();
     const model = h.model.getState();
     const entries = bodyEntries(doc, model.bodies, model.origins);
@@ -1495,6 +1549,62 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
         box: { min: r(box.min), max: r(box.max) },
       })),
     });
+  },
+  get_topology: async ({ body, edges }, ctx, host) => {
+    const h = need(host);
+    await settled(h, ctx.settleMs);
+    const live = liveBodies(h);
+    if (!live) return failure(NO_MODEL);
+    const id = bodyId(h, live, body);
+    const found = await h.topology(id as BodyId, edges ? { edges: true } : undefined);
+    if (found.over) {
+      return json({ body: id, counts: found.counts, over: true, limit: found.limit });
+    }
+    return json(
+      roundDeep({
+        body: id,
+        counts: found.counts,
+        faces: found.faces,
+        ...(found.edges && {
+          edges: found.edges.map(({ faces, ...edge }) => {
+            const between = edgeBetweenOf(edge.name, faces);
+            return { ...edge, ...(between ? { edgeBetween: between } : { faces }) };
+          }),
+        }),
+      }),
+    );
+  },
+  measure: async ({ items }, ctx, host) => {
+    const h = need(host);
+    await settled(h, ctx.settleMs);
+    const live = liveBodies(h);
+    if (!live) return failure(NO_MODEL);
+    const given = items.map((item, i) => measureTarget(h, live, item, i));
+    let inspection: Awaited<ReturnType<AgentHost['measure']>>;
+    try {
+      inspection = await h.measure(given.map((g) => g.target));
+    } catch (error) {
+      // Which target the kernel refused, so the refusal can say where.
+      for (const [i, g] of given.entries()) {
+        const refused = await h.measure([g.target]).then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+        if (refused === undefined) continue;
+        const message = refused instanceof Error ? refused.message : String(refused);
+        if (!/ has no (face|edge|vertex) named /.test(message)) break;
+        throw new CommandError(
+          `${itemPath(i, g.key)}: ${message} get_topology lists a body's face and edge names.`,
+        );
+      }
+      throw error;
+    }
+    return json(
+      roundDeep({
+        ...inspection,
+        items: inspection.items.map((measure, i) => ({ ...given[i]?.answers, ...measure })),
+      }),
+    );
   },
   get_selection: (_input, _ctx, host) => json(need(host).session.getState().selection),
   screenshot: async ({ view, bodies, section, overlays, annotations, size }, ctx, host) => {

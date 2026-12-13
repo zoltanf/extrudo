@@ -204,3 +204,34 @@ The answer is note `#1`. When the person later says "#1 is fine", tick it off
 ```json
 { "tool": "edit_annotation", "args": { "number": 1, "done": true } }
 ```
+
+## Checking a fit gap
+
+Two printed parts must slide together with 0.1 mm between them: a block and a
+sleeve beside it. These calls need a computed model with the two bodies, so
+they are shown, not run by the tests (`jsonc`). Read each body's id from
+`get_bodies` first, then its faces' names from `get_topology`:
+
+```jsonc
+{ "tool": "get_bodies", "args": {} }
+{ "tool": "get_topology", "args": { "body": "<Block id>:0" } }
+{ "tool": "get_topology", "args": { "body": "<Sleeve id>:0" } }
+```
+
+The faces that face each other have opposite `normal`s (the block's `[1, 0, 0]`,
+the sleeve's `[-1, 0, 0]`). Measure them: `pair.distance` is the gap, and
+`pair.angle` is 0 when they are parallel.
+
+```jsonc
+{ "tool": "measure", "args": { "items": [{ "body": "<Block id>:0", "face": "<block face>" }, { "body": "<Sleeve id>:0", "face": "<sleeve face>" }] } }
+```
+
+For the least clearance anywhere between the parts, measure the two bodies:
+
+```jsonc
+{ "tool": "measure", "args": { "items": [{ "body": "<Block id>:0" }, { "body": "<Sleeve id>:0" }] } }
+```
+
+If `pair.distance` isn't 0.1, change the parameter that sets the gap
+(`set_parameter`) and measure again: the names stay the same while the model
+keeps its faces.

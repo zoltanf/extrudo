@@ -64,6 +64,8 @@ function connect(worker: Worker): KernelConnection {
     describeBodies: (bodies, near) => api.describeBodies(bodies, near),
     exportScad: (options) => api.exportScad(options),
     inspect: (targets) => api.inspect(targets),
+    inspectNamed: (targets) => api.inspectNamed(targets),
+    topology: (body, options) => api.topology(body, options),
     interference: (bodies) => api.interference(bodies),
     resolveJoint: (joint) => api.resolveJoint(joint),
     resolveAnnotation: (annotation) => api.resolveAnnotation(annotation),

@@ -20,9 +20,14 @@ interface Call {
   args: Record<string, unknown>;
 }
 
-/** Every `{ "tool": …, "args": … }` line of the JSON blocks in a page. */
-function calls(text: string): Call[] {
-  const blocks = [...text.matchAll(/```json\n([\s\S]*?)```/g)].map((m) => m[1] ?? '');
+/**
+ * Every `{ "tool": …, "args": … }` line of the `json` blocks in a page (the tests run them),
+ * or of its `jsonc` blocks (shown only: they need a model the tests don't compute).
+ */
+function calls(text: string, lang: 'json' | 'jsonc' = 'json'): Call[] {
+  const blocks = [...text.matchAll(new RegExp(`\`\`\`${lang}\\n([\\s\\S]*?)\`\`\``, 'g'))].map(
+    (m) => m[1] ?? '',
+  );
   return blocks.flatMap((block) =>
     block
       .split('\n')
@@ -56,6 +61,17 @@ describe('the shipped skill (ADR-0087 §7)', () => {
       const parsed = TOOL_SCHEMAS[call.tool as ToolName].input.safeParse(call.args);
       expect(parsed.success, JSON.stringify(call)).toBe(true);
       if (call.tool === 'add_feature') expect(FEATURE_TYPES).toContain(call.args.type);
+    }
+  });
+
+  it('gives the examples that are only shown valid input too', () => {
+    const shown = calls(file('references/examples.md'), 'jsonc');
+    expect(shown.length).toBeGreaterThan(2);
+    for (const call of shown) {
+      expect(TOOL_NAMES, call.tool).toContain(call.tool);
+      // `<…>` placeholders stand for ids and names an earlier answer gives.
+      const parsed = TOOL_SCHEMAS[call.tool as ToolName].input.safeParse(call.args);
+      expect(parsed.success, JSON.stringify(call)).toBe(true);
     }
   });
 

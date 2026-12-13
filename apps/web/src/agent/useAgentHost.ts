@@ -19,11 +19,14 @@ import type {
   SheetParts,
 } from '@extrudo/core';
 import {
+  type BodyTopology,
   type ExportBody,
+  type Inspection,
   type Interference,
   type ModelExporter,
   meshBodies,
   meshBytes,
+  type NamedTarget,
   RESOLUTIONS,
   stepBody,
 } from '@extrudo/kernel';
@@ -59,6 +62,9 @@ export interface AgentShell {
         MeasureKernel &
         Partial<{
           interference(bodies: readonly BodyId[]): Promise<Interference[]>;
+          // Measuring by persistent name (ADR-0171 slice 2).
+          inspectNamed(targets: readonly NamedTarget[]): Promise<Inspection>;
+          topology(body: BodyId, options?: { edges?: boolean }): Promise<BodyTopology>;
           resolveAnnotation(annotation: Annotation): Promise<AnnotationReport | undefined>;
           // The sheet tools' calls (P6-24 S6): the project's `Recomputer` has them all.
           sheetViews: SheetViewsKernel['sheetViews'];
@@ -150,6 +156,16 @@ function createShellHost(designId: string, current: { current: AgentShell }): Ag
       const { kernel } = shell();
       if (!kernel?.interference) throw new Error("The geometry kernel isn't ready yet.");
       return kernel.interference(bodies as BodyId[]);
+    },
+    async measure(targets) {
+      const { kernel } = shell();
+      if (!kernel?.inspectNamed) throw new Error("The geometry kernel isn't ready yet.");
+      return kernel.inspectNamed(targets);
+    },
+    async topology(body, options) {
+      const { kernel } = shell();
+      if (!kernel?.topology) throw new Error("The geometry kernel isn't ready yet.");
+      return kernel.topology(body, options);
     },
     openSketch: () => shell().openSketch?.(),
     async resolveAnnotation(annotation) {

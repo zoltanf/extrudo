@@ -621,6 +621,125 @@ describe('the agent tools on the real kernel', { timeout: 60_000 }, () => {
     expect(centred.filter((c) => c.construction)).toHaveLength(2);
     dispose();
   });
+
+  describe('measuring by name (ADR-0171 slice 2)', () => {
+    type Call = (name: string, args?: Record<string, unknown>) => Promise<AgentReply>;
+    type Face = { name: string; surface: string; normal?: number[]; radius?: number };
+    type Edge = { name: string; length: number; faces?: string[]; edgeBetween?: string[] };
+
+    const box = async (call: Call, inputs: Record<string, unknown> = {}) =>
+      `${jsonOf(await call('add_feature', { type: 'box', inputs: { length: '40 mm', width: '30 mm', height: '10 mm', ...inputs } })).result[0].id}:0`;
+
+    it('measures two opposite side faces: distance 40, angle 0 (planes are undirected)', async () => {
+      const { call, dispose } = await open();
+      const body = await box(call);
+      const topology = jsonOf(await call('get_topology', { body }));
+      expect(topology.counts).toEqual({ faces: 6, edges: 12, vertices: 8 });
+      expect(topology.edges).toBeUndefined();
+      const x = (nx: number) =>
+        (topology.faces as Face[]).find((f) => f.normal?.[0] === nx)?.name as string;
+      const answer = jsonOf(
+        await call('measure', {
+          items: [
+            { body, face: x(1) },
+            { body, face: x(-1) },
+          ],
+        }),
+      );
+      expect(answer.items.map((i: { face: string }) => i.face)).toEqual([x(1), x(-1)]);
+      expect(answer.items[0]).toMatchObject({ body, kind: 'face', area: 300, surface: 'plane' });
+      expect(answer.pair.distance).toBe(40);
+      expect(answer.pair.angle).toBe(0);
+      // A name the body doesn't have: refused with the path, nothing else changes.
+      const refused = await call('measure', {
+        items: [
+          { body, face: x(1) },
+          { body, face: 'nope' },
+        ],
+      });
+      expect(refused.result.isError).toBe(true);
+      expect(textOf(refused)).toBe(
+        `items.1.face: ${body} has no face named nope. get_topology lists a body's face and edge names.`,
+      );
+      dispose();
+    });
+
+    it('measures the clearance between two bodies 0.1 mm apart', async () => {
+      const { call, dispose } = await open();
+      const a = await box(call);
+      // 40 mm long, centred on x = 0: the next one starts 0.1 mm past the first's end.
+      const b = await box(call, { x: '40.1 mm' });
+      const answer = jsonOf(await call('measure', { items: [{ body: a }, { body: b }] }));
+      expect(answer.items.map((i: { kind: string }) => i.kind)).toEqual(['body', 'body']);
+      expect(answer.pair.distance).toBe(0.1);
+      dispose();
+    });
+
+    it('lists a through hole as a cylinder face with radius 3', async () => {
+      const { call, dispose } = await open();
+      const body = await box(call);
+      const cut = jsonOf(
+        await call('add_feature', {
+          type: 'cylinder',
+          inputs: { diameter: '6 mm', height: '12 mm', operation: 'cut' },
+        }),
+      );
+      expect(cut.problems).toEqual([]);
+      const topology = jsonOf(await call('get_topology', { body }));
+      const cylinders = (topology.faces as Face[]).filter((f) => f.surface === 'cylinder');
+      expect(cylinders.map((f) => f.radius)).toEqual([3]);
+      dispose();
+    });
+
+    it('fillets an edge given as the edgeBetween that get_topology lists', async () => {
+      const { call, dispose } = await open();
+      const body = await box(call);
+      const topology = jsonOf(await call('get_topology', { body, edges: true }));
+      const edge = (topology.edges as Edge[]).find((e) => e.edgeBetween !== undefined) as Edge;
+      expect(edge.faces).toBeUndefined();
+      const filleted = jsonOf(
+        await call('add_feature', {
+          type: 'fillet',
+          inputs: { edges: { edgeBetween: edge.edgeBetween }, radius: '2 mm' },
+        }),
+      );
+      expect(filleted.problems).toEqual([]);
+      const [{ volume }] = jsonOf(await call('get_bodies'));
+      expect(volume).toBeCloseTo(12000 - (1 - Math.PI / 4) * 4 * edge.length, 2);
+      dispose();
+    });
+
+    it('a chamfer too large for its edge blames it by two face names that get_topology lists', async () => {
+      const { call, dispose } = await open();
+      const body = await box(call);
+      const before = jsonOf(await call('get_topology', { body, edges: true }));
+      const edges = before.edges as Edge[];
+      const picked = edges.find((e) => e.edgeBetween !== undefined) as Edge;
+      const failed = jsonOf(
+        await call('add_feature', {
+          type: 'chamfer',
+          inputs: { edges: { edgeBetween: picked.edgeBetween }, distance: '50 mm' },
+        }),
+      );
+      expect(failed.problems).toHaveLength(1);
+      const problem = failed.problems[0];
+      expect(problem.status).toBe('error');
+      expect(problem.message).toMatch(/too large/);
+      expect(problem.edges).toHaveLength(1);
+      const blamed = problem.edges[0];
+      expect(blamed.body).toBe(body);
+      expect(blamed.edge).toBe(picked.name);
+      expect([...blamed.edgeBetween].sort()).toEqual([...(picked.edgeBetween ?? [])].sort());
+      expect(edges.map((e) => e.name)).toContain(blamed.edge);
+      const faces = (before.faces as Face[]).map((f) => f.name);
+      for (const face of blamed.edgeBetween) expect(faces).toContain(face);
+      expect(blamed.at).toHaveLength(3);
+      // The same answer from get_design.
+      const entry = jsonOf(await call('get_design')).timeline.at(-1);
+      expect(entry.edges).toEqual(problem.edges);
+      dispose();
+    });
+  });
 });
 
 describe('editing a sketch on the real solver and kernel (ADR-0171 slice 3)', {

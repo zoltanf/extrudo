@@ -106,7 +106,8 @@ export interface RoundBuild<P extends { index: number }, R> {
   feature: string;
   /** The feature's `skipLostEdges`. */
   skip: boolean;
-  warn: (message: string) => void;
+  /** Adds the warning; with `left`, the picks it left out (their names go into the status). */
+  warn: (message: string, left?: readonly P[]) => void;
   /**
    * The edge indices of the chains a failure blames and their smallest share
    * (0..1) of the asked size that works, when every problem is `too-large`;
@@ -181,6 +182,7 @@ export function buildRound<P extends { index: number }, R>(
           options.feature,
           options.reason(error),
         ),
+        picks.filter((p) => stuck.includes(p.index)),
       );
       return result;
     }
@@ -196,7 +198,10 @@ export function buildRound<P extends { index: number }, R>(
     if (!affordable()) throw error;
     try {
       const result = options.build(kept);
-      options.warn(leftOutWarning(dropped, picks.length, options.feature, options.reason(error)));
+      options.warn(
+        leftOutWarning(dropped, picks.length, options.feature, options.reason(error)),
+        picks.filter((p) => blamed.includes(p.index)),
+      );
       return result;
     } catch {
       // The rest can't all be built either: fail with the original error.

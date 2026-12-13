@@ -16,7 +16,7 @@ import type {
   SessionStore,
   SketchData,
 } from '@extrudo/core';
-import type { SheetModelKernel } from '@extrudo/kernel';
+import type { BodyTopology, Inspection, NamedTarget, SheetModelKernel } from '@extrudo/kernel';
 import type { SketchStatus } from '@extrudo/sketch/inference';
 import { createStore } from 'zustand/vanilla';
 import type { OpenSketch } from '../annotations/anchor';
@@ -101,6 +101,14 @@ export interface AgentHost {
   bodies(): Promise<AgentBody[]>;
   /** The pairs of these bodies (at the marker) that share volume; touching ones aren't. */
   interference(bodies: readonly string[]): Promise<AgentInterference[]>;
+  /**
+   * Measures bodies, faces, edges and vertices given by persistent name, at the marker
+   * (ADR-0171 slice 2): the kernel's `Inspection`. Rejects with the kernel's message when a
+   * body or a name isn't there.
+   */
+  measure(targets: readonly NamedTarget[]): Promise<Inspection>;
+  /** A body's faces, and with `edges` its edges, by persistent name with their measures. */
+  topology(body: BodyId, options?: { edges?: boolean }): Promise<BodyTopology>;
   /**
    * Where an annotation would be in the model at the marker (ADR-0126 §4): its
    * reference resolved, with the current name and fingerprint. Undefined while

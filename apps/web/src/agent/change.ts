@@ -3,7 +3,7 @@
  * the refusals and `change`, the one undo transaction per change. The model's tools
  * (`tools.ts`) and the sheet tools (`sheetTools.ts`) both build on it.
  */
-import { ApiError } from '@extrudo/api';
+import { ApiError, edgeName } from '@extrudo/api';
 import { CommandError, type ExtrudoDocument } from '@extrudo/core';
 import type { ProjectSummary } from '@extrudo/storage';
 import type { AgentReply } from '../platform/agent';
@@ -53,6 +53,33 @@ export function refusal(error: unknown): string | undefined {
   return undefined;
 }
 
+export const round3 = (n: number) => Math.round(n * 1000) / 1000 + 0;
+
+/** Every number in `value` rounded to 3 decimals, objects and arrays copied as they are. */
+export function roundDeep<T>(value: T): T {
+  if (typeof value === 'number') return round3(value) as T;
+  if (Array.isArray(value)) return value.map(roundDeep) as T;
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, roundDeep(v)])) as T;
+  }
+  return value;
+}
+
+/**
+ * An edge's two faces as `edgeBetween` takes them: when it lies between exactly two faces and
+ * its name is the one they make (an edge among several between the same faces has `@n` on it,
+ * which `edgeBetween` can't say).
+ */
+export function edgeBetweenOf(
+  name: string,
+  faces: readonly string[],
+): [string, string] | undefined {
+  const [a, b] = faces;
+  return faces.length === 2 && a !== undefined && b !== undefined && edgeName(faces) === name
+    ? [a, b]
+    : undefined;
+}
+
 /** The timeline with each feature's status, as `get_design` lists it. */
 export function timeline(host: AgentHost) {
   const { doc } = host.store.getState();
@@ -60,16 +87,31 @@ export function timeline(host: AgentHost) {
   const marker = doc.timelineMarker ?? doc.features.length;
   return doc.features.map((feature, index) => {
     const status = features[feature.id];
+    const shown = feature.suppressed
+      ? 'suppressed'
+      : index >= marker
+        ? 'rolled back'
+        : (status?.status ?? 'pending');
+    // The edges a failed or shortened fillet or chamfer blames, by name (ADR-0171 slice 2).
+    const edges =
+      (shown === 'error' || shown === 'warning') && status?.edges?.length
+        ? status.edges.map(({ body, name, faces, at }) => {
+            const between = edgeBetweenOf(name, faces);
+            return {
+              body,
+              edge: name,
+              ...(between && { edgeBetween: between }),
+              at: at.map(round3),
+            };
+          })
+        : undefined;
     return {
       id: feature.id,
       type: feature.type,
       name: feature.name,
-      status: feature.suppressed
-        ? 'suppressed'
-        : index >= marker
-          ? 'rolled back'
-          : (status?.status ?? 'pending'),
+      status: shown,
       ...(status?.message && { message: status.message }),
+      ...(edges && { edges }),
       suppressed: feature.suppressed,
     };
   });
