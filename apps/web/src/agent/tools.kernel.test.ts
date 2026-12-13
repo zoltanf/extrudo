@@ -729,7 +729,7 @@ describe('the agent tools on the real kernel', { timeout: 60_000 }, () => {
       const blamed = problem.edges[0];
       expect(blamed.body).toBe(body);
       expect(blamed.edge).toBe(picked.name);
-      expect([...blamed.edgeBetween].sort()).toEqual([...picked.edgeBetween].sort());
+      expect([...blamed.edgeBetween].sort()).toEqual([...(picked.edgeBetween ?? [])].sort());
       expect(edges.map((e) => e.name)).toContain(blamed.edge);
       const faces = (before.faces as Face[]).map((f) => f.name);
       for (const face of blamed.edgeBetween) expect(faces).toContain(face);

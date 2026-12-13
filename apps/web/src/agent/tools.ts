@@ -922,6 +922,9 @@ function bodyId(
   return resolved.body.id;
 }
 
+/** The input path of a `measure` item (built with `join`: the settings inventory reads `items.${` as a preference key). */
+const itemPath = (...parts: (string | number)[]) => ['items', ...parts].join('.');
+
 /** One of `measure`'s items as the kernel's target, with the names its answer carries. */
 function measureTarget(
   host: AgentHost,
@@ -934,7 +937,7 @@ function measureTarget(
   );
   if (keys.length > 1) {
     throw new CommandError(
-      `items.${index}: give at most one of face, edge, edgeBetween and vertex, not ${keys.join(' and ')}.`,
+      `${itemPath(index)}: give at most one of face, edge, edgeBetween and vertex, not ${keys.join(' and ')}.`,
     );
   }
   const body = bodyId(host, live, item.body, ['items', index]) as BodyId;
@@ -1087,7 +1090,7 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
         const message = refused instanceof Error ? refused.message : String(refused);
         if (!/ has no (face|edge|vertex) named /.test(message)) break;
         throw new CommandError(
-          `items.${i}.${g.key}: ${message} get_topology lists a body's face and edge names.`,
+          `${itemPath(i, g.key)}: ${message} get_topology lists a body's face and edge names.`,
         );
       }
       throw error;
