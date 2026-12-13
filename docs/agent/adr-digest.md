@@ -3979,6 +3979,19 @@ Numbers in ADR-0097's 2026-11-01 amendment; all tables in `docs/plans/m2s-explod
   (2026-11-04f)". Sweep baseline from here on: `baseline-2026-11-04f-torus-rings-auto.jsonl` (`prismatic faces 21426,
   prismatic facets 11132, prismatic ms 228569, round trips failed 0`).
 
+**ADR-0097 amendment (2026-12-13): no dangling edges at inside corners.** `extrudo_facade.cpp` (`rebuildPrismatic`,
+between the cells' merge and unify). A face's margin (10 × the tolerance) past an inside corner scores the face
+next to it, and `BOPAlgo_MakerVolume` keeps that cut as an INTERNAL edge of the face; fillets and chamfers then
+refuse every edge of that face at any size, and unify leaves the edges it ends on split. Rules:
+- **The exact rebuild's solid has no INTERNAL sub-shapes**: `BRepTools::RemoveInternals` (not forced) runs on the
+  merged cells' solid **before** `ShapeUpgrade_UnifySameDomain`. Keep that order: after unify the split edges and the
+  faces they kept apart stay.
+- A converted body's edges each lie between two faces, apart from a closed face's seam and a degenerate edge
+  (a sphere's poles): an edge of one face that is neither is a bug.
+- Test: `mesh-to-solid.test.ts` "26: leaves no dangling edges at a rectangular window’s corners, so its rim takes a
+  chamfer". Fixture: track-straight-100mm at Auto is 75 faces, 175 edges, 8 circles (one face per region; 101, 282
+  and 18 before). Corpus numbers in the amendment.
+
 ADR-0099 (2026-10-23, #78, P4-13) adds **Remove Faces** (`removeFaces`,
 `packages/core/src/remove-faces.ts`, evaluator `packages/kernel/src/features/remove-faces.ts`,
 facade `removeFaces` with `BRepAlgoAPI_Defeaturing`). Rules: **all or nothing** (any

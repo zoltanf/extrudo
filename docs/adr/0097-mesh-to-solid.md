@@ -4046,3 +4046,51 @@ every step: 0.01 and 0.05 mm 101 faces (before the hybrid, 237 and 145 facets), 
 faces, no facets), Auto 306 → 101 faces. At 0.1 mm the exact stage takes 10 s of `PRISMATIC_REBUILD_BUDGET_MS` (12 s;
 8.5 s classifying 208 cells, spike `TIMES`); CI's runner ran over it and the hybrid converted (the same counts, no
 facets), so that case accepts either rebuild.
+
+### Amendment, 2026-12-13: no dangling edges at inside corners (the exact rebuild)
+
+**Finding.** A panel converted from an STL (45 surfaces, exact rebuild at Auto's 0.01 mm) refused a 0.8 mm chamfer
+on the rim of a rectangular cutout: "Edge 161 can't be chamfered with 0.8 mm, or with anything smaller." The body
+was valid and had 224 edges, 92 of them of one face only, 0.1 mm long (lines, and arcs, ellipses and hyperbolas
+where a curved face was the one cut): each starts at an inside corner of a face's outline and ends free inside
+the face. They are what step 3's margins leave. Every surface's face is grown by 10 × the tolerance; a cutout
+wall's margin past the cutout's corner lies inside the face next to it and scores it, and `BOPAlgo_MakerVolume`
+keeps such a cut as an INTERNAL edge of that face (`SetAvoidInternalShapes` drops internal faces of a cell, not
+internal edges of a face). An outside corner's margin lies outside the body, so the cube, the plates with round
+holes and the filleted boxes of slice 3's matrix have none. OCCT's fillet and chamfer builders refuse an edge of
+a face that holds one at every size (165 of the 224 edges refused a 0.2 mm chamfer), and the edges such a cut
+ends on stay split in two, which keeps unify from merging the faces across them.
+
+**Rule.** The exact rebuild's solid has no INTERNAL sub-shapes: `rebuildPrismatic` calls
+`BRepTools::RemoveInternals` on the merged cells' solid before `ShapeUpgrade_UnifySameDomain` (not forced: OCCT's
+own connectivity check stays on). Before unify, so that unify merges the edges a cut split and the faces those
+edges kept apart. The hybrid rebuild builds its faces from region loops and never had them (0 on the 29 corpus
+files it converts).
+
+**Rejected.** Smaller margins (they exist so that neighbours' faces cross: a margin under the mesh's own error
+leaves cells open); writing and reading the body's STEP (it drops them, and is what showed the cause: the same
+body read back chamfers, but its split edges stay split); a check in the chamfer and fillet features (the body is
+wrong for every consumer, selection and edge numbering included).
+
+**Results.** The panel: 224 → 128 edges, 45 faces, valid, the same volume, no edge of one face. All 32 straight
+rim edges of its cutouts in the two side walls take a 0.8 mm chamfer together (valid, 85 faces); 29 of the 128
+edges still refuse a 0.2 mm chamfer alone (165 of 224 before). Slice 3's matrix (`run.sh prismatic`): the same faces,
+validity and volumes. The 41-file corpus at Auto (spike case `F`, old facade → new): 39 converted (10 exact, 29 hybrid) and 2 refused on
+both, no invalid body on either, facets 13,403 on both, INTERNAL edges 314 → 0 on the six files that had any (all
+exact rebuilds), edges 97,647 → 97,280, faces 25,035 → 25,009:
+
+| file | faces | edges | INTERNAL edges |
+|---|---|---|---|
+| own/numbers-base-top | 471 | 1292 → 1212 | 80 → 0 |
+| own/puzzle-base-circle | 37 | 129 → 101 | 28 → 0 |
+| own/track-straight-100mm | 101 → 75 | 282 → 175 | 58 → 0 |
+| own/trashcan-repair-foot | 16 | 72 → 42 | 30 → 0 |
+| third-party/micro-sd-keyring-outer | 41 | 158 → 114 | 44 → 0 |
+| third-party/mms-flat-stand | 44 | 195 → 117 | 74 → 0 |
+
+track-straight-100mm now has one face per region (75 regions; 89 planes and 7 cylinders were 69 and 2 surfaces'
+pieces), at 0.01 and 0.05 mm and at Auto (`mesh-to-solid-files.test.ts`: 69 planes, 2 cylinders, 2 cones, 2 tori;
+175 edges, 8 circles). Test: `mesh-to-solid.test.ts` "26: leaves no dangling edges at a rectangular window’s corners, so its rim
+takes a chamfer" (a 40 × 30 × 5 plate with a 10 × 6 window: 24 edges, each of two faces, and the window’s top rim
+chamfered by 0.8 mm; on the old build the edge list holds edges of one face). The OCCT input hash went
+`occt-4e88645834c1` → `occt-98e030ffedc1` (built locally; CI publishes it on the first push).

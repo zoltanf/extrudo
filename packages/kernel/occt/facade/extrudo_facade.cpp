@@ -11997,6 +11997,11 @@ private:
     }
     check();
     if (volumeOf(solid) < 0) solid.Reverse();
+    // A face's margin past an inside corner (a cutout's wall, 10 x the tolerance past the cutout's corner) scores
+    // the face it lies in: MakerVolume keeps that cut as an INTERNAL edge of the face, one end at the corner and
+    // the other free. Fillets and chamfers refuse every edge of a face that holds one. Removed before unify,
+    // which then merges the edges such a cut split in two and the faces those edges kept apart.
+    BRepTools::RemoveInternals(solid);
     // The cells split surfaces where other faces crossed them: one face per surface again.
     ShapeUpgrade_UnifySameDomain unify(solid, true, true, false);
     unify.Build();

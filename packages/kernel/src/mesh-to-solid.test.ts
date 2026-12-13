@@ -1039,6 +1039,41 @@ describe('Kernel.meshToSolid, prismatic', { timeout: 300_000 }, () => {
       kernel.release(shape);
     }
   });
+
+  // 26 (2026-12-13): a face's margin past an inside corner scored the face next to it, and
+  // MakerVolume kept each cut as a dangling edge of that face; a chamfer or fillet then
+  // refused every edge of the face, whatever its size.
+  it('26: leaves no dangling edges at a rectangular window’s corners, so its rim takes a chamfer', () => {
+    const box = kernel.box([40, 30, 5]);
+    const punch = kernel.box([10, 6, 7], [15, 12, -1]);
+    const windowed = kernel.cut(box, punch).shape;
+    kernel.release(box);
+    kernel.release(punch);
+    const { shape } = prismatic(meshOfSolid(windowed, 0.01, 0.2));
+    try {
+      expect(kernel.count(shape, 'face')).toBe(10);
+      expect(Math.abs(kernel.properties(shape).volume / (6000 - 300) - 1)).toBeLessThan(1e-6);
+      // A box with a window: 24 edges, each between two faces.
+      const { edges } = kernel.describe(shape);
+      expect(edges.map((edge) => edge.faces.length)).toEqual(Array(24).fill(2));
+      // The window's rim in the top face.
+      const rim = edges.flatMap((edge, i) => {
+        const [x, y, z] = edge.midpoint;
+        return Math.abs(z - 5) < 1e-6 && x > 14 && x < 26 && y > 11 && y < 19 ? [i] : [];
+      });
+      expect(rim).toHaveLength(4);
+      const chamfered = kernel.chamfer(shape, rim, { mode: 'equal', distance: 0.8 }).shape;
+      try {
+        expect(kernel.isValid(chamfered)).toBe(true);
+        expect(kernel.count(chamfered, 'face')).toBe(14);
+      } finally {
+        kernel.release(chamfered);
+      }
+      expectStepRoundTrip(kernel, shape, 'prismatic 26: plate with a window');
+    } finally {
+      kernel.release(shape);
+    }
+  });
 });
 
 /** A boundary chain (slice D3): its regions, closed or not, its mesh edges, its curve (0 line, 1 circle, 2 ellipse; -1 none, -2 not a candidate). */
