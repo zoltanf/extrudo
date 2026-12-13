@@ -98,3 +98,32 @@ refusal changes nothing.
   examples change with it.
 - Five new tools: `remove_parameter`, `rename_parameter`, `set_parameters`, `move_feature`,
   `move_marker`. `references/tools.md` and `SKILL.md` follow.
+
+## Amendment (slice 2, 2026-12-13): measuring by name
+
+The Measure tool's kernel work (`inspectShapes`, ADR-0035) takes sub-shape indices, which only the
+viewport has. An agent has names. Slice 2 gives the kernel service the same measures by persistent
+name, and the agent tools on top of them.
+
+1. **`KernelService.inspectNamed(targets)`** measures what `inspect` measures, each target given
+   as `{ kind: 'body' | 'face' | 'edge' | 'vertex', body, name? }` (no `name` for a body). The
+   engine turns a name into its index with the body's name table at the marker, the way
+   `reference` does; a name the body doesn't have is a `KernelError` that says which. The answer
+   is `inspect`'s `Inspection`: each item's measure, the box around them, and for two items the
+   smallest distance with its two points, the angle and the centre distance. Two bodies give the
+   clearance between them.
+2. **`KernelService.topology(body, { edges? })`** lists a body's faces, and with `edges` its
+   edges, each with its persistent name and its `ItemMeasure`; an edge also names the faces it
+   lies between, so an agent can write it as `edgeBetween`. Past 2000 items in one call the
+   answer is the counts only (`over`), as `describeBodies` does. A mesh body has one face.
+3. **A fillet or chamfer that fails on edges says which, by name.**
+   `FeatureStatus.edges?: { body, name, faces, at }[]` (core's store type, not the document):
+   the edges the failure blames, each with its persistent name, the names of its faces and its
+   midpoint in world mm. The evaluators set it from the diagnosis they already make
+   (`FilletError`, `ChamferError`). **The message a person reads is unchanged** ("Edge 13 …"
+   counts as the app's selection list does); the agent tools read `edges`.
+4. **No facade change**: everything is built from `describe`, `properties`, `surfaceGeometry`,
+   `edgeGeometry` and `closestPoints`. A free point as a measuring target is left out unless the
+   kernel can already make a vertex shape without one.
+5. The agent tools (`measure`, a body's faces, `problems` entries with their edges) are slice 2's
+   second half and land after slice 1.
