@@ -125,9 +125,15 @@ const shape = z.discriminatedUnion('shape', [
     })
     .describe('Lines joined end to end; closed joins the last point to the first.'),
   z
-    .object({ shape: z.literal('arc'), start: vec2, end: vec2, through: vec2 })
+    .object({
+      shape: z.literal('arc'),
+      start: vec2,
+      end: vec2,
+      through: vec2,
+      radius: expr('Its radius, kept as a radius dimension').optional(),
+    })
     .describe(
-      'An arc from start to end through a third point, on its side; through only places it (no dimension is kept for it).',
+      'An arc from start to end through a third point, on its side; through only places it (no dimension is kept for it). radius keeps its radius as a dimension.',
     ),
   z
     .object({ shape: z.literal('slot'), from: vec2, to: vec2, width: expr('Its width') })
@@ -270,7 +276,7 @@ export const TOOL_SCHEMAS = {
   },
   get_feature: {
     description:
-      "One feature: its type, name, status and inputs as the API's plain values (what add_feature and edit_feature take); a sketch lists its plane, frame (world mm), profiles, regions (each profile's area, box, centroid and loops, as add_sketch answers them) and curves as add_sketch answers them (id, type, from and to, center and radius in sketch mm) with their reference { kind: 'sketchEntity', id: '<sketch id>/<curve id>' } (a revolve's axis takes one; an extrude's side face of curve <c> is side:<c>); a Mesh to Solid gives its meshToSolid report (faces, planes, cylinders, cones, spheres, tori, unfit { regions, triangles, fraction }, suggestedTolerance?, tolerance? (the fitting tolerance used in mm; absent for faceted), auto? (the tolerance was picked from the mesh), rebuild? (exact or hybrid: hybrid keeps what fits nothing as facets), facets).",
+      "One feature: its type, name, status and inputs as the API's plain values (what add_feature and edit_feature take); a sketch lists its plane, frame (world mm), profiles, regions (each profile's area, box, centroid and loops, as add_sketch answers them) and curves as add_sketch answers them (id, type, from and to, center and radius in sketch mm) with their reference { kind: 'sketchEntity', id: '<sketch id>/<curve id>' } (a revolve's axis takes one; an extrude's side face of curve <c> is side:<c>), dimensions [{ id, parameter? (its model parameter, e.g. d3), expression, value (mm or degrees), driven?, on (the curve ids it measures) }] and freedom as add_sketch answers it; a Mesh to Solid gives its meshToSolid report (faces, planes, cylinders, cones, spheres, tori, unfit { regions, triangles, fraction }, suggestedTolerance?, tolerance? (the fitting tolerance used in mm; absent for faceted), auto? (the tolerance was picked from the mesh), rebuild? (exact or hybrid: hybrid keeps what fits nothing as facets), facets).",
     input: z.object({ id: id('The feature id.') }),
   },
   get_bodies: {
@@ -564,7 +570,7 @@ export const TOOL_SCHEMAS = {
   },
   add_sketch: {
     description:
-      "Adds a sketch on a plane with the shapes given and answers its id, its profiles (the references an extrude's profiles take) and regions: per profile, in the same order, { profile, area (mm²), box and centroid (sketch mm), outer and holes (curve ids), shapes (indices of the shapes bounding it) }, to tell a ring from the hole inside it, and frame: { origin, xDir, yDir, normal } in world mm, where sketch x and y go (a one-side extrude goes along normal), and curves: every line, circle and arc drawn as { id, type, ref, shape (index of the input shape), from and to (sketch mm), center and radius, construction? }. Plane: 'xy', 'xz', 'yz', a construction plane { kind: 'plane', id: '<feature id>' } or a planar face reference. One undo step. At the timeline marker, or right after (after) or before (before) a feature given by id.",
+      "Adds a sketch on a plane with the shapes given and answers its id, its profiles (the references an extrude's profiles take) and regions: per profile, in the same order, { profile, area (mm²), box and centroid (sketch mm), outer and holes (curve ids), shapes (indices of the shapes bounding it) }, to tell a ring from the hole inside it, and frame: { origin, xDir, yDir, normal } in world mm, where sketch x and y go (a one-side extrude goes along normal), and curves: every line, circle and arc drawn as { id, type, ref, shape (index of the input shape), from and to (sketch mm), center and radius, construction? }, and freedom { dof, free?, over? }: dof 0 means every size and position follows its dimensions; plain numbers leave the curves in free (ids), expressions pin them. Plane: 'xy', 'xz', 'yz', a construction plane { kind: 'plane', id: '<feature id>' } or a planar face reference. One undo step. At the timeline marker, or right after (after) or before (before) a feature given by id.",
     input: z.object({
       plane: z
         .union([z.enum(['xy', 'xz', 'yz']), geomRef])

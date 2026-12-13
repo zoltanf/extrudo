@@ -110,6 +110,8 @@ import {
 } from '@extrudo/sketch/inference';
 import { profileAt } from '@extrudo/sketch/profiles';
 import { createStore, type StoreApi } from 'zustand/vanilla';
+import type { AgentSketchSolve } from '../../agent/host';
+import { solveSketchWith } from '../../agent/sketchSolve';
 import { actionLog } from '../../shell/actionLog';
 import { gridStep } from '../../viewport/grid';
 import type { ViewportStore } from '../../viewport/store';
@@ -346,6 +348,12 @@ export interface ToolHost {
    * (P6-08, ADR-0087 §5).
    */
   whenSolverReady(): Promise<void>;
+  /**
+   * Solves sketch `feature` (its stored content, or `data`) with the document's dimension
+   * values and stores nothing: the agent tools' `solveSketch` (ADR-0171 slice 3). Undefined
+   * while the solver isn't in.
+   */
+  solveSketch(feature: FeatureId, data?: SketchData): AgentSketchSolve | undefined;
   /** Opens a dimension of the open sketch for editing in place, or closes the editor. */
   editDimension(id: DimensionId | undefined): void;
   /** Answers `overConstrained`: add the dimension as driven (it measures), or drop the edit. */
@@ -1937,6 +1945,9 @@ export function createToolHost(options: ToolHostOptions): ToolHost {
           resolve();
         });
       });
+    },
+    solveSketch(feature, data) {
+      return solver ? solveSketchWith(solver, store.getState().doc, feature, data) : undefined;
     },
     dispose() {
       disposed = true;

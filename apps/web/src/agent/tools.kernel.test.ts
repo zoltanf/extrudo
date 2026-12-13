@@ -622,3 +622,72 @@ describe('the agent tools on the real kernel', { timeout: 60_000 }, () => {
     dispose();
   });
 });
+
+describe('what of a sketch is still free, on the real solver and kernel (ADR-0171 slice 3)', {
+  timeout: 60_000,
+}, () => {
+  type Curve = { id: string; type: string; from?: number[]; to?: number[]; shape?: number };
+  type Dimension = {
+    id: string;
+    parameter?: string;
+    expression: string;
+    value: number;
+    on: string[];
+  };
+  it('says what is still free: plain numbers leave curves free, expressions pin them', async () => {
+    const { call, dispose } = await open();
+    const plain = jsonOf(
+      await call('add_sketch', {
+        plane: 'xy',
+        shapes: [{ shape: 'rectangle', from: [0, 0], to: [40, 20] }],
+      }),
+    ).result;
+    expect(plain.freedom.dof).toBeGreaterThan(0);
+    expect([...plain.freedom.free].sort()).toEqual(plain.curves.map((c: Curve) => c.id).sort());
+    await call('set_parameters', {
+      parameters: [
+        { name: 'x0', expression: '5 mm' },
+        { name: 'y0', expression: '2 mm' },
+        { name: 'w', expression: '40 mm' },
+        { name: 'h', expression: '20 mm' },
+      ],
+    });
+    const pinned = jsonOf(
+      await call('add_sketch', {
+        plane: 'xy',
+        shapes: [{ shape: 'rectangle', from: ['x0', 'y0'], to: [45, 22], width: 'w', height: 'h' }],
+      }),
+    ).result;
+    expect(pinned.freedom).toEqual({ dof: 0 });
+    // get_feature says the same.
+    expect(jsonOf(await call('get_feature', { id: pinned.id })).freedom).toEqual({ dof: 0 });
+    dispose();
+  });
+
+  it('lists dimensions with parameter, expression, value and what they measure', async () => {
+    const { call, dispose } = await open();
+    await call('set_parameter', { name: 'wall', expression: '3 mm' });
+    const sketch = jsonOf(
+      await call('add_sketch', {
+        plane: 'xy',
+        shapes: [
+          { shape: 'rectangle', from: [0, 'wall'], to: [40, 20], width: 'wall * 10' },
+          { shape: 'arc', start: [60, 0], end: [80, 0], through: [70, 10], radius: '10 mm' },
+        ],
+      }),
+    ).result;
+    const curves = sketch.curves as Curve[];
+    const dims = jsonOf(await call('get_feature', { id: sketch.id })).dimensions as Dimension[];
+    const width = dims.find((d) => d.expression === 'wall * 10');
+    expect(width).toMatchObject({ value: 30, on: [curves[0]?.id] });
+    expect(width?.parameter).toMatch(/^d\d+$/);
+    // The vertical coordinate: from the origin point (left out) to the first corner.
+    expect(dims.find((d) => d.expression === 'wall')).toMatchObject({
+      value: 3,
+      on: [curves[0]?.id],
+    });
+    const arc = curves.find((c) => c.type === 'arc');
+    expect(dims.find((d) => d.expression === '10 mm')).toMatchObject({ value: 10, on: [arc?.id] });
+    dispose();
+  });
+});

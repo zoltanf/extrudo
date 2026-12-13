@@ -39,13 +39,17 @@ import {
   checkNewReferences,
   configurationChanges,
   createDocumentStore,
+  dimensionRefs,
+  dimensionUnit,
   type ExtrudoDocument,
+  entityPoints,
   evaluateParameters,
   type Feature,
   type FeatureId,
   type FeatureInputs,
   type GeomRef,
   insertFeature,
+  measureDimension,
   moveAnnotation,
   moveFeature,
   moveProblem,
@@ -63,6 +67,7 @@ import {
   renameDocument,
   renameFeature,
   renameModelParameter,
+  type SketchData,
   type SketchEntityId,
   setFeatureSuppressed,
   setParameterExpressions,
@@ -375,12 +380,15 @@ function featureDetail(host: AgentHost, id: string) {
     const sketch = Design.from(doc).feature(feature.id) as SketchHandle;
     const curves = curvesOf(sketch, feature.id);
     const frame = sketchFrame(host, feature.id, sketch.plane);
+    const freedom = freedomOf(host, feature.id);
     return {
       ...base,
       plane: sketch.plane,
       ...(frame && { frame }),
       ...profilesOf(sketch),
       curves,
+      dimensions: dimensionsOf(doc, feature.id, sketch.data),
+      ...(freedom && { freedom }),
     };
   }
   return {
@@ -388,6 +396,92 @@ function featureDetail(host: AgentHost, id: string) {
     inputs: Object.fromEntries(
       Object.entries(feature.inputs).map(([name, input]) => [name, plainInput(input)]),
     ),
+  };
+}
+
+// --- Sketch dimensions and freedom (ADR-0171 slice 3) ------------------------
+
+/** The sketch's fixed point at (0, 0) that coordinate dimensions measure from, if it has one. */
+function sketchOrigin(data: SketchData): SketchEntityId | undefined {
+  const fixed = new Set(
+    Object.values(data.constraints).flatMap((c) => (c.type === 'fix' ? [c.entity] : [])),
+  );
+  const owned = new Set(Object.values(data.entities).flatMap(entityPoints));
+  return Object.entries(data.entities).find(
+    ([id, e]) =>
+      e.type === 'point' &&
+      e.x === 0 &&
+      e.y === 0 &&
+      fixed.has(id as SketchEntityId) &&
+      !owned.has(id as SketchEntityId),
+  )?.[0] as SketchEntityId | undefined;
+}
+
+/** Each point's curve (a curve's own points stand for it). */
+function curveOfPoints(data: SketchData): Map<string, string> {
+  const owner = new Map<string, string>();
+  for (const [id, e] of Object.entries(data.entities)) {
+    for (const p of entityPoints(e)) owner.set(p, id);
+  }
+  return owner;
+}
+
+/**
+ * A sketch's dimensions as `get_feature` and `edit_sketch` answer them: the id, the model
+ * parameter it is (`d3`), its expression, its value (mm or degrees; a driven one's is what
+ * it measures) and the curves it measures (`on`; a point stands for its curve, the origin
+ * point is left out).
+ */
+function dimensionsOf(doc: ExtrudoDocument, feature: FeatureId, data: SketchData) {
+  const evaluation = evaluateParameters(doc);
+  const known = evaluation.dimensions.get(feature);
+  const owner = curveOfPoints(data);
+  const origin = sketchOrigin(data);
+  return Object.entries(data.dimensions).map(([id, d]) => {
+    const result = d.driven
+      ? undefined
+      : (known?.get(id) ?? evaluation.evaluate(d.expr, dimensionUnit(d)));
+    const value = d.driven ? measureDimension(data, d) : result?.ok ? result.value : undefined;
+    const on = [
+      ...new Set(
+        dimensionRefs(d)
+          .filter((ref) => ref !== origin)
+          .map((ref) => owner.get(ref) ?? ref),
+      ),
+    ];
+    return {
+      id,
+      ...(!d.driven && d.paramName !== undefined && { parameter: d.paramName }),
+      expression: d.expr,
+      ...(value !== undefined && { value: round3(value) }),
+      ...(d.driven && { driven: true }),
+      on,
+    };
+  });
+}
+
+/**
+ * What of a sketch can still move, from the shell's solver (ADR-0171 slice 3): the degrees
+ * of freedom left, the curves that are free (a curve whose own status or one of whose
+ * points' is free) and what over-constrains it. Undefined while the solver isn't in.
+ */
+function freedomOf(host: AgentHost, feature: FeatureId) {
+  const solved = host.solveSketch(feature);
+  const found = host.store.getState().doc.features.find((f) => f.id === feature);
+  const data = found && readSketch(found)?.data;
+  if (!solved || !data) return undefined;
+  const { entities } = solved.status;
+  const free = Object.entries(data.entities)
+    .filter(
+      ([id, e]) =>
+        e.type !== 'point' &&
+        (entities[id] === 'free' || entityPoints(e).some((p) => entities[p] === 'free')),
+    )
+    .map(([id]) => id);
+  return {
+    dof: solved.status.dof,
+    ...(free.length > 0 && { free }),
+    ...(solved.status.over.length > 0 && { over: [...solved.status.over] }),
   };
 }
 
@@ -606,9 +700,16 @@ function millimetres(value: string | number): number | undefined {
  * (#103): a coordinate as a horizontal or vertical distance from a fixed point
  * at the sketch origin, added with the first one. Plain numbers stay as drawn.
  */
-function shapeDrawer(k: SketchBuilder, doc: ExtrudoDocument) {
+function shapeDrawer(
+  k: SketchBuilder,
+  doc: ExtrudoDocument,
+  /** The input that holds the shapes, for a refusal's path (`edit_sketch`'s is `add`). */
+  input = 'shapes',
+  /** The sketch's own fixed point at the origin, when it has one (`edit_sketch`). */
+  existingOrigin?: SketchEntityId,
+) {
   const evaluation = evaluateParameters(doc);
-  let origin: PointHandle | undefined;
+  let origin: PointHandle | SketchEntityId | undefined = existingOrigin;
   const length = (value: string | number, path: string): number => {
     const plain = millimetres(value);
     if (plain !== undefined) return plain;
@@ -618,7 +719,7 @@ function shapeDrawer(k: SketchBuilder, doc: ExtrudoDocument) {
   };
   return (shape: SketchShape, index: number): void => {
     // An input's path for a refusal, e.g. shapes.0.from.1.
-    const path = (...parts: (string | number)[]) => ['shapes', index, ...parts].join('.');
+    const path = (...parts: (string | number)[]) => [input, index, ...parts].join('.');
     const kept: { at: Vec2; axis: 0 | 1; expr: string }[] = [];
     /** A point to draw at; `keep` keeps its expressions as dimensions. */
     const at = (p: SketchPoint, name: Name, keep = true): Vec2 => {
@@ -705,9 +806,19 @@ function drawShape(
       }
       return;
     }
-    case 'arc':
-      k.arc(at(shape.start, 'start'), at(shape.end, 'end'), at(shape.through, 'through', false));
+    case 'arc': {
+      const arc = k.arc(
+        at(shape.start, 'start'),
+        at(shape.end, 'end'),
+        at(shape.through, 'through', false),
+      );
+      // Its radius as a dimension (ADR-0171 slice 3), so an arc can be fully dimensioned.
+      if (shape.radius !== undefined) {
+        length(shape.radius, 'radius');
+        k.radius(arc, shape.radius);
+      }
       return;
+    }
     case 'slot': {
       const slot = k.slot(at(shape.from, 'from'), at(shape.to, 'to'), length(shape.width, 'width'));
       if (millimetres(shape.width) === undefined) k.distance(slot.lines, shape.width);
@@ -1168,7 +1279,8 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
         const { id } = summary as { id: FeatureId };
         const sketch = Design.from(h.store.getState().doc).feature(id) as SketchHandle;
         const frame = sketchFrame(h, id, sketch.plane);
-        return { ...(summary as object), ...(frame && { frame }) };
+        const freedom = freedomOf(h, id);
+        return { ...(summary as object), ...(frame && { frame }), ...(freedom && { freedom }) };
       },
     );
   },

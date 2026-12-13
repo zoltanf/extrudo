@@ -77,7 +77,7 @@ export interface AgentShell {
   /** The sketch open for editing and its plane, if one is (screenshot badges, ADR-0126 S4). */
   openSketch?(): OpenSketch | undefined;
   /** The sketch tools' host (loaded lazily): its `apply` solves, once its solver is in. */
-  toolHost: Pick<ToolHost, 'whenSolverReady'> | undefined;
+  toolHost: Pick<ToolHost, 'whenSolverReady' | 'solveSketch'> | undefined;
   /** What the export dialog fills a sheet's fields with (the newest version, the filament). */
   sheetFields(): Promise<SheetFieldExtras>;
 }
@@ -162,6 +162,7 @@ function createShellHost(designId: string, current: { current: AgentShell }): Ag
       }
       await shell().toolHost?.whenSolverReady();
     },
+    solveSketch: (feature, data) => shell().toolHost?.solveSketch(feature, data),
     snapshot: (size, options) =>
       shell().viewport.getState().snapshot?.(size, options) ?? Promise.resolve(null),
     commands: () =>

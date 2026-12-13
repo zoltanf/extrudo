@@ -11,6 +11,7 @@ function host(designId: string): AgentHost {
     model: createModelStore<unknown>(),
     apply: () => {},
     ready: async () => {},
+    solveSketch: () => undefined,
     bodies: async () => [],
     interference: async () => [],
     resolveAnnotation: async () => undefined,
