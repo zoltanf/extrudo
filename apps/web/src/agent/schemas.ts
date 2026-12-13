@@ -203,6 +203,25 @@ const viewMm = (what: string) =>
 
 const empty = z.object({});
 
+/** One parameter as `set_parameter` and `set_parameters` take it. */
+const parameterFields = {
+  name: z.string().min(1).describe("The parameter's name, e.g. width."),
+  expression: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "Its expression with a unit, e.g. '40 mm' or 'width * 2'. Needed for a new parameter; an existing one keeps its own when this is left out.",
+    ),
+  comment: z.string().optional().describe("A note shown beside it; '' clears it."),
+  group: z
+    .string()
+    .optional()
+    .describe(
+      "The heading it is listed under in the Parameters dialog (1–40 characters); '' takes it out.",
+    ),
+};
+
 /** Every tool: name, description, input schema, and whether it changes the design. */
 export const TOOL_SCHEMAS = {
   list_designs: {
@@ -494,13 +513,30 @@ export const TOOL_SCHEMAS = {
   },
   set_parameter: {
     description:
-      'Sets a parameter to an expression, or creates it when no parameter has that name. Sketches re-solve. One undo step.',
+      "Sets a parameter, or creates it when no parameter has that name. expression is needed only for a new parameter (an existing one keeps its own); comment and group (the Parameters dialog's heading) are set with it, '' clears either. Sketches re-solve. One undo step. For several, use set_parameters.",
+    input: z.object(parameterFields),
+  },
+  set_parameters: {
+    description:
+      "Sets or creates many parameters in one undo step and one recompute: new ones are made first, so an expression may use a parameter made in the same call. Each entry is as set_parameter takes it. One bad entry refuses all of them and names it ('parameters.3.expression: …'); nothing changes.",
     input: z.object({
-      name: z.string().min(1).describe("The parameter's name, e.g. width."),
-      expression: z
-        .string()
+      parameters: z
+        .array(z.object(parameterFields))
         .min(1)
-        .describe("Its expression with a unit, e.g. '40 mm' or 'width * 2'."),
+        .describe('The parameters to set, in order.'),
+    }),
+  },
+  remove_parameter: {
+    description:
+      'Deletes a user parameter. Refused while an expression, a feature or a joint uses it (the answer names the users: change those first). A model parameter (d3) belongs to its dimension and is not removed this way. One undo step.',
+    input: z.object({ name: z.string().min(1).describe("The parameter's name.") }),
+  },
+  rename_parameter: {
+    description:
+      'Renames a parameter, a user one or a model one (d1, the name a sketch dimension or feature input carries): every expression that uses it follows. Refused for a name that is taken, reserved or not valid. One undo step.',
+    input: z.object({
+      name: z.string().min(1).describe('The current name.'),
+      newName: z.string().min(1).describe('The new name.'),
     }),
   },
   apply_configuration: {
@@ -624,6 +660,9 @@ export const TOOL_NAMES = Object.keys(TOOL_SCHEMAS) as ToolName[];
 export const CHANGE_TOOLS: ReadonlySet<ToolName> = new Set([
   'rename_design',
   'set_parameter',
+  'set_parameters',
+  'remove_parameter',
+  'rename_parameter',
   'apply_configuration',
   'add_sketch',
   'add_feature',

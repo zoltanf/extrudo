@@ -195,12 +195,45 @@ No inputs.
 
 **Changes the design.**
 
-Sets a parameter to an expression, or creates it when no parameter has that name. Sketches re-solve. One undo step.
+Sets a parameter, or creates it when no parameter has that name. expression is needed only for a new parameter (an existing one keeps its own); comment and group (the Parameters dialog's heading) are set with it, '' clears either. Sketches re-solve. One undo step. For several, use set_parameters.
 
 | Input | Type | Required | What it is |
 | --- | --- | --- | --- |
 | `name` | `string` | yes | The parameter's name, e.g. width. |
-| `expression` | `string` | yes | Its expression with a unit, e.g. '40 mm' or 'width * 2'. |
+| `expression` | `string` | no | Its expression with a unit, e.g. '40 mm' or 'width * 2'. Needed for a new parameter; an existing one keeps its own when this is left out. |
+| `comment` | `string` | no | A note shown beside it; '' clears it. |
+| `group` | `string` | no | The heading it is listed under in the Parameters dialog (1–40 characters); '' takes it out. |
+
+## `set_parameters`
+
+**Changes the design.**
+
+Sets or creates many parameters in one undo step and one recompute: new ones are made first, so an expression may use a parameter made in the same call. Each entry is as set_parameter takes it. One bad entry refuses all of them and names it ('parameters.3.expression: …'); nothing changes.
+
+| Input | Type | Required | What it is |
+| --- | --- | --- | --- |
+| `parameters` | `({ name: string, expression?: string, comment?: string, group?: string })[]` | yes | The parameters to set, in order. |
+
+## `remove_parameter`
+
+**Changes the design.**
+
+Deletes a user parameter. Refused while an expression, a feature or a joint uses it (the answer names the users: change those first). A model parameter (d3) belongs to its dimension and is not removed this way. One undo step.
+
+| Input | Type | Required | What it is |
+| --- | --- | --- | --- |
+| `name` | `string` | yes | The parameter's name. |
+
+## `rename_parameter`
+
+**Changes the design.**
+
+Renames a parameter, a user one or a model one (d1, the name a sketch dimension or feature input carries): every expression that uses it follows. Refused for a name that is taken, reserved or not valid. One undo step.
+
+| Input | Type | Required | What it is |
+| --- | --- | --- | --- |
+| `name` | `string` | yes | The current name. |
+| `newName` | `string` | yes | The new name. |
 
 ## `apply_configuration`
 

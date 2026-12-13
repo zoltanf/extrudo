@@ -1043,3 +1043,161 @@ describe('the sheet tools (P6-24 S6) and the drawing mode', () => {
     expect(textOf(await runTool('add_sheet', { start: 'empty' }, context(host)))).toBe(BUSY);
   });
 });
+
+describe('agent tools, round two: parameters (ADR-0171 §1)', () => {
+  const run = (host: AgentHost, tool: string, args: Record<string, unknown>) =>
+    runTool(tool, args, context(host));
+  const doc = (store: { getState(): { doc: ExtrudoDocument } }) => store.getState().doc;
+
+  it('removes an unused parameter in one step, and refuses a used one with its users', async () => {
+    const { host, store } = plateHost();
+    await run(host, 'set_parameter', { name: 'spare', expression: '1 mm' });
+    await run(host, 'set_parameter', { name: 'double', expression: 'thickness * 2' });
+    const removed = await run(host, 'remove_parameter', { name: 'spare' });
+    expect(jsonOf(removed).done).toBe('Agent: Remove spare');
+    expect(doc(store).parameters.map((p) => p.name)).toEqual(['thickness', 'double']);
+    store.getState().undo();
+    expect(doc(store).parameters.map((p) => p.name)).toContain('spare');
+    const before = doc(store);
+    const refused = await run(host, 'remove_parameter', { name: 'thickness' });
+    expect(refused.result.isError).toBe(true);
+    expect(textOf(refused)).toMatch(
+      /`thickness` is used by .*`double`.*Extrude1.*Change those first/,
+    );
+    expect(doc(store)).toBe(before);
+    const unknown = await run(host, 'remove_parameter', { name: 'nope' });
+    expect(textOf(unknown)).toMatch(/There is no parameter "nope"/);
+    expect(textOf(await run(host, 'remove_parameter', { name: 'd3' }))).toMatch(/model parameter/);
+  });
+
+  it('renames a user parameter and the expressions that use it', async () => {
+    const { host, store } = plateHost();
+    await run(host, 'set_parameter', { name: 'double', expression: 'thickness * 2' });
+    const reply = await run(host, 'rename_parameter', { name: 'thickness', newName: 'plate_t' });
+    expect(jsonOf(reply).done).toBe('Agent: Rename thickness to plate_t');
+    const names = doc(store).parameters.map((p) => [p.name, p.expression]);
+    expect(names).toEqual([
+      ['plate_t', '5 mm'],
+      ['double', 'plate_t * 2'],
+    ]);
+    const extrude = doc(store).features.find((f) => f.type === 'extrude');
+    expect(JSON.stringify(extrude?.inputs)).toContain('plate_t');
+    expect(store.getState().undoLabel).toBe('Agent: Rename thickness to plate_t');
+  });
+
+  it('renames a model parameter (d1) through renameModelParameter, and refuses bad names', async () => {
+    const d = Design.create({ name: 'Dims' });
+    const sketch = d.sketch(d.origin.xy, (k) => {
+      const r = k.rectangle([0, 0], [40, 20]);
+      k.dimension(r.bottom, '40 mm');
+    });
+    d.extrude({ profiles: sketch.profileAt([10, 10]), distance: '5 mm' });
+    const { host, store } = fakeHost(d.toJSON(), 'd1');
+    const json = JSON.stringify(doc(store));
+    const model = /"paramName":"(d\d+)"/.exec(json)?.[1] as string;
+    expect(model).toBeDefined();
+    const ok = await run(host, 'rename_parameter', { name: model, newName: 'span' });
+    expect(ok.result.isError).toBeUndefined();
+    expect(JSON.stringify(doc(store))).toContain('"paramName":"span"');
+    const missing = await run(host, 'rename_parameter', { name: 'zz9', newName: 'q' });
+    expect(textOf(missing)).toMatch(/There is no model parameter named "zz9"/);
+    await run(host, 'set_parameter', { name: 'wall', expression: '2 mm' });
+    const before = doc(store);
+    const taken = await run(host, 'rename_parameter', { name: 'wall', newName: 'span' });
+    expect(textOf(taken)).toMatch(/already exists/);
+    const reserved = await run(host, 'rename_parameter', { name: 'wall', newName: 'mm' });
+    expect(reserved.result.isError).toBe(true);
+    expect(doc(store)).toBe(before);
+  });
+
+  it('sets a comment and a group, clears them, and get_design lists the group', async () => {
+    const { host, store } = plateHost();
+    await run(host, 'set_parameter', {
+      name: 'thickness',
+      comment: 'Plate thickness',
+      group: 'Plate',
+    });
+    expect(doc(store).parameters[0]).toMatchObject({
+      expression: '5 mm',
+      comment: 'Plate thickness',
+      group: 'Plate',
+    });
+    expect(jsonOf(await run(host, 'get_design', {})).parameters[0]).toMatchObject({
+      group: 'Plate',
+      comment: 'Plate thickness',
+    });
+    await run(host, 'set_parameter', { name: 'thickness', comment: '', group: '' });
+    const cleared = doc(store).parameters[0];
+    expect(cleared?.comment).toBeUndefined();
+    expect(cleared?.group).toBeUndefined();
+    expect(cleared?.expression).toBe('5 mm');
+  });
+
+  it('needs an expression only for a new parameter', async () => {
+    const { host, store } = plateHost();
+    const before = doc(store);
+    const refused = await run(host, 'set_parameter', { name: 'fresh', group: 'X' });
+    expect(refused.result.isError).toBe(true);
+    expect(textOf(refused)).toMatch(/^expression: .*new/);
+    expect(doc(store)).toBe(before);
+    const made = await run(host, 'set_parameter', {
+      name: 'fresh',
+      expression: '3 mm',
+      group: 'X',
+    });
+    expect(jsonOf(made).result).toMatchObject({ parameter: 'fresh', created: true, group: 'X' });
+  });
+
+  it('sets and creates many parameters in one apply and one undo step', async () => {
+    const { host, store, applied } = plateHost();
+    const reply = await run(host, 'set_parameters', {
+      parameters: [
+        { name: 'thickness', expression: '6 mm', group: 'Plate' },
+        { name: 'wall', expression: '2 mm', comment: 'Side wall', group: 'Box' },
+        { name: 'inner', expression: 'wall * 3' },
+      ],
+    });
+    expect(reply.result.isError).toBeUndefined();
+    expect(jsonOf(reply).done).toBe('Agent: Set 3 parameters');
+    expect(jsonOf(reply).result).toEqual([
+      { parameter: 'thickness', expression: '6 mm', group: 'Plate' },
+      { parameter: 'wall', expression: '2 mm', comment: 'Side wall', group: 'Box', created: true },
+      { parameter: 'inner', expression: 'wall * 3', created: true },
+    ]);
+    // New parameters came first in the one apply, then the changes.
+    expect(applied.slice(0, 5)).toEqual([
+      'Add parameter',
+      'Change group',
+      'Add parameter',
+      'Edit parameter',
+      'Change group',
+    ]);
+    expect(store.getState().undoLabel).toBe('Agent: Set 3 parameters');
+    store.getState().undo();
+    expect(doc(store).parameters.map((p) => [p.name, p.expression, p.group])).toEqual([
+      ['thickness', '5 mm', undefined],
+    ]);
+  });
+
+  it('refuses all of set_parameters on one bad entry, with its path', async () => {
+    const { host, store } = plateHost();
+    const before = doc(store);
+    for (const [entry, pattern] of [
+      [{ name: '1bad', expression: '1 mm' }, /^parameters\.2\.name: /],
+      [{ name: 'fresh' }, /^parameters\.2\.expression: /],
+      [{ name: 'fresh', expression: '1 mm', group: 'x'.repeat(41) }, /^parameters\.2\.group: /],
+      [{ name: 'a' }, /^parameters\.2\.name: "a" is listed twice/],
+    ] as const) {
+      const reply = await run(host, 'set_parameters', {
+        parameters: [
+          { name: 'a', expression: '1 mm' },
+          { name: 'thickness', expression: '9 mm' },
+          entry,
+        ],
+      });
+      expect(reply.result.isError).toBe(true);
+      expect(textOf(reply)).toMatch(pattern);
+      expect(doc(store)).toBe(before);
+    }
+  });
+});

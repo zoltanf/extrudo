@@ -428,4 +428,49 @@ describe('the agent tools on the real kernel', { timeout: 60_000 }, () => {
     expect(note.anchor).toMatchObject({ kind: 'model', status: 'detached', at: [10, 5, 5], face });
     dispose();
   });
+
+  it('sets many parameters in one recompute and one undo step (ADR-0171 §1)', async () => {
+    const { call, store, recomputes, dispose } = await open();
+    const made = jsonOf(
+      await call('set_parameters', {
+        parameters: [
+          { name: 'len', expression: '40 mm', group: 'Size' },
+          { name: 'half', expression: 'len / 2', group: 'Size' },
+          { name: 'thick', expression: '5 mm' },
+        ],
+      }),
+    );
+    expect(made.problems).toEqual([]);
+    const sketch = jsonOf(
+      await call('add_sketch', {
+        plane: 'xy',
+        shapes: [{ shape: 'rectangle', from: [0, 0], to: ['len', 'half'] }],
+      }),
+    ).result;
+    await call('add_feature', {
+      type: 'extrude',
+      inputs: { profiles: sketch.profiles, distance: 'thick' },
+    });
+    const box = async () => roundBox(jsonOf(await call('get_bodies'))[0]);
+    expect(await box()).toEqual({ min: [0, 0, 0], max: [40, 20, 5] });
+
+    const before = recomputes();
+    const steps = store.getState().undoLabel;
+    const changed = jsonOf(
+      await call('set_parameters', {
+        parameters: [
+          { name: 'len', expression: '60 mm' },
+          { name: 'thick', expression: '8 mm' },
+          { name: 'extra', expression: 'thick + 1 mm' },
+        ],
+      }),
+    );
+    expect(changed.problems).toEqual([]);
+    expect(recomputes() - before).toBe(1);
+    expect(await box()).toEqual({ min: [0, 0, 0], max: [60, 30, 8] });
+    expect(store.getState().undoLabel).toBe('Agent: Set 3 parameters');
+    store.getState().undo();
+    expect(store.getState().undoLabel).toBe(steps);
+    dispose();
+  });
 });

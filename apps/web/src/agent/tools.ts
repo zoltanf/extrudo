@@ -16,6 +16,7 @@ import {
   Design,
   edgeName,
   type FeatureHandle,
+  inferUnit,
   type PointHandle,
   type RectangleHandle,
   type SketchBuilder,
@@ -36,6 +37,7 @@ import {
   CommandError,
   type ConfigurationId,
   configurationChanges,
+  createDocumentStore,
   type ExtrudoDocument,
   evaluateParameters,
   type Feature,
@@ -46,16 +48,21 @@ import {
   moveAnnotation,
   newId,
   nextAnnotationNumber,
+  type Parameter,
+  type ParameterId,
   planeFrame,
   readSketch,
   remintFeatures,
   removeAnnotation,
   removeFeature,
+  removeParameter,
   renameDocument,
   renameFeature,
+  renameModelParameter,
   type SketchEntityId,
   setFeatureSuppressed,
   setParameterExpressions,
+  setParameterGroup,
   sketchEntityRefId,
   updateAnnotation,
   updateBody,
@@ -151,11 +158,12 @@ function designSummary(host: AgentHost) {
   return {
     id: host.designId,
     name: doc.name,
-    parameters: doc.parameters.map(({ id, name, expression, comment }) => ({
+    parameters: doc.parameters.map(({ id, name, expression, comment, group }) => ({
       id,
       name,
       expression,
       ...(comment && { comment }),
+      ...(group && { group }),
     })),
     configurations: (doc.configurations ?? []).map(({ id, name, values }) => ({
       id,
@@ -678,6 +686,98 @@ function agentInputs(host: AgentHost, inputs: Record<string, unknown>): Record<s
     : expanded;
 }
 
+type ParameterEntry = ToolInput<'set_parameter'>;
+
+/**
+ * The commands that set or create `entries` (ADR-0171 §1): new parameters first, so an
+ * expression may use one made in the same call, then the changes. Each runs on a scratch
+ * store first, so a refusal names the entry (`at(i)` is its input path) before anything
+ * changes. A new parameter's unit is the API's (`inferUnit`), as `d.parameter` gives it.
+ */
+function parameterCommands(
+  host: AgentHost,
+  entries: readonly ParameterEntry[],
+  at: (index: number) => string,
+): Command<unknown>[] {
+  const { doc } = host.store.getState();
+  const scratch = createDocumentStore(doc);
+  const commands: Command<unknown>[] = [];
+  const run = (index: number, key: string, command: Command<unknown>) => {
+    try {
+      scratch.getState().dispatch(command);
+    } catch (error) {
+      if (error instanceof CommandError) {
+        throw new CommandError(`${at(index)}${key}: ${error.message}`);
+      }
+      throw error;
+    }
+    commands.push(command);
+  };
+  const names = new Set<string>();
+  for (const [i, { name }] of entries.entries()) {
+    if (names.has(name)) throw new CommandError(`${at(i)}name: "${name}" is listed twice.`);
+    names.add(name);
+  }
+  const existing = new Map(doc.parameters.map((p) => [p.name, p]));
+  for (const [i, entry] of entries.entries()) {
+    if (existing.has(entry.name)) continue;
+    const { name, expression, comment, group } = entry;
+    if (expression === undefined) {
+      throw new CommandError(`${at(i)}expression: "${name}" is new: give its expression.`);
+    }
+    const parameter: Parameter = {
+      id: newId<ParameterId>(),
+      name,
+      expression,
+      unit: inferUnit(expression),
+      ...(comment && { comment }),
+    };
+    run(i, 'name', addParameter({ parameter }) as Command<unknown>);
+    if (group) run(i, 'group', setParameterGroup({ id: parameter.id, group }) as Command<unknown>);
+  }
+  for (const [i, entry] of entries.entries()) {
+    const found = existing.get(entry.name);
+    if (!found) continue;
+    const { expression, comment, group } = entry;
+    if (expression !== undefined && expression !== found.expression) {
+      run(
+        i,
+        'expression',
+        updateParameter({ id: found.id, changes: { expression } }) as Command<unknown>,
+      );
+    }
+    if (comment !== undefined && (comment || undefined) !== found.comment) {
+      run(
+        i,
+        'comment',
+        updateParameter({
+          id: found.id,
+          changes: { comment: comment || undefined },
+        }) as Command<unknown>,
+      );
+    }
+    if (group !== undefined) {
+      run(i, 'group', setParameterGroup({ id: found.id, group }) as Command<unknown>);
+    }
+  }
+  return commands;
+}
+
+/** What `set_parameter` and `set_parameters` answer for one entry, read once it is applied. */
+function parameterAnswer(host: AgentHost, entry: ParameterEntry, created: boolean) {
+  const found = host.store.getState().doc.parameters.find((p) => p.name === entry.name);
+  return {
+    parameter: entry.name,
+    expression: found?.expression,
+    ...(found?.comment && { comment: found.comment }),
+    ...(found?.group && { group: found.group }),
+    ...(created && { created: true }),
+  };
+}
+
+const parameterOf = (host: AgentHost, name: string) =>
+  host.store.getState().doc.parameters.find((p) => p.name === name);
+
 const nameOf = (host: AgentHost, id: FeatureId) =>
   host.store.getState().doc.features.find((f) => f.id === id)?.name;
 
@@ -833,18 +933,52 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
           ...(unavailable && { unavailable }),
         })),
     ),
-  set_parameter: ({ name, expression }, ctx, host) => {
+  set_parameter: (input, ctx, host) => {
     const h = need(host);
-    return change(ctx, h, `Set ${name}`, () => {
-      const existing = h.store.getState().doc.parameters.find((p) => p.name === name);
-      if (existing) {
-        h.apply([
-          updateParameter({ id: existing.id, changes: { expression } }) as Command<unknown>,
-        ]);
-        return { parameter: name, expression };
+    return change(ctx, h, `Set ${input.name}`, () => {
+      const created = !parameterOf(h, input.name);
+      const commands = parameterCommands(h, [input], () => '');
+      if (commands.length > 0) h.apply(commands);
+      return parameterAnswer(h, input, created);
+    });
+  },
+  set_parameters: ({ parameters }, ctx, host) => {
+    const h = need(host);
+    const label =
+      parameters.length === 1
+        ? `Set ${parameters[0]?.name}`
+        : `Set ${parameters.length} parameters`;
+    return change(ctx, h, label, () => {
+      const created = parameters.map((p) => !parameterOf(h, p.name));
+      const commands = parameterCommands(h, parameters, (i) => `${['parameters', i].join('.')}.`);
+      if (commands.length > 0) h.apply(commands);
+      return parameters.map((p, i) => parameterAnswer(h, p, created[i] as boolean));
+    });
+  },
+  remove_parameter: ({ name }, ctx, host) => {
+    const h = need(host);
+    return change(ctx, h, `Remove ${name}`, () => {
+      const found = parameterOf(h, name);
+      if (!found) {
+        const model = /^d\d+$/.test(name)
+          ? ' A model parameter belongs to its dimension and is not removed this way.'
+          : '';
+        throw new CommandError(`There is no parameter "${name}": get_design lists them.${model}`);
       }
-      insertFromApi(h, (d) => d.parameter(name, expression));
-      return { parameter: name, expression, created: true };
+      h.apply([removeParameter({ id: found.id }) as Command<unknown>]);
+      return { removed: name };
+    });
+  },
+  rename_parameter: ({ name, newName }, ctx, host) => {
+    const h = need(host);
+    return change(ctx, h, `Rename ${name} to ${newName}`, () => {
+      const found = parameterOf(h, name);
+      h.apply([
+        (found
+          ? updateParameter({ id: found.id, changes: { name: newName } })
+          : renameModelParameter({ name, newName })) as Command<unknown>,
+      ]);
+      return { renamed: name, to: newName };
     });
   },
   apply_configuration: ({ configuration }, ctx, host) => {
