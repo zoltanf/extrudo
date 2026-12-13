@@ -50,6 +50,8 @@ export function workerApi(service: KernelService): KernelApi {
     describeBodies: (bodies, near) => service.describeBodies(bodies, near),
     exportScad: (options) => service.exportScad(options),
     inspect: (targets) => service.inspect(targets),
+    inspectNamed: (targets) => service.inspectNamed(targets),
+    topology: (body, options) => service.topology(body, options),
     interference: (bodies) => service.interference(bodies),
     resolveJoint: (joint) => service.resolveJoint(joint),
     resolveAnnotation: (annotation) => service.resolveAnnotation(annotation),

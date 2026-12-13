@@ -67,7 +67,7 @@ import type { SmoothFaces } from './features/offset-face';
 import { isOperationReport, type OperationReport } from './features/operation';
 import { isSimplifyReport, type SimplifyFeatureReport } from './features/simplify-for-print';
 import type { SmoothKind, SubShapeKind } from './history';
-import type { Inspection, InspectTarget } from './inspect';
+import type { BodyTopology, Inspection, InspectTarget, NamedTarget } from './inspect';
 import type { Interference } from './interference';
 import type { JointCheck, JointCheckRequest } from './joints/check';
 import type { MeshRegions } from './kernel';
@@ -1128,6 +1128,32 @@ export class Recomputer {
     return this.#wait('Measuring…', options, () => this.client.call((api) => api.inspect(targets)));
   }
 
+  /**
+   * Measures what the model store shows by persistent name (ADR-0171's slice 2
+   * amendment): bodies, and faces, edges and vertices of them by name. Rejects
+   * with the kernel's message when a body or a name isn't there.
+   */
+  inspectNamed(targets: readonly NamedTarget[], options?: WaitOptions): Promise<Inspection> {
+    return this.#wait('Measuring…', options, () =>
+      this.client.call((api) => api.inspectNamed(targets)),
+    );
+  }
+
+  /**
+   * A body's faces (and with `edges` its edges) of what the model store
+   * shows, each by persistent name with its measure (ADR-0171's slice 2
+   * amendment); the counts only past the kernel's limit.
+   */
+  topology(
+    body: BodyId,
+    request?: { edges?: boolean },
+    options?: WaitOptions,
+  ): Promise<BodyTopology> {
+    return this.#wait('Measuring…', options, () =>
+      this.client.call((api) => api.topology(body, request)),
+    );
+  }
+
   /** The overlapping pairs among `bodies` (#89), on the last finished recompute. */
   interference(bodies: readonly BodyId[], options?: WaitOptions): Promise<Interference[]> {
     return this.#wait('Checking for interference…', options, () =>
@@ -1750,6 +1776,7 @@ function sameStatuses(
         x?.status === y?.status &&
         x?.message === y?.message &&
         JSON.stringify(x?.refs) === JSON.stringify(y?.refs) &&
+        JSON.stringify(x?.edges) === JSON.stringify(y?.edges) &&
         JSON.stringify(x?.meshToSolid) === JSON.stringify(y?.meshToSolid) &&
         JSON.stringify(x?.simplify) === JSON.stringify(y?.simplify)
       );

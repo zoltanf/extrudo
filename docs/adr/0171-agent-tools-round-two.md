@@ -120,8 +120,9 @@ name, and the agent tools on top of them.
    `FeatureStatus.edges?: { body, name, faces, at }[]` (core's store type, not the document):
    the edges the failure blames, each with its persistent name, the names of its faces and its
    midpoint in world mm. The evaluators set it from the diagnosis they already make
-   (`FilletError`, `ChamferError`). **The message a person reads is unchanged** ("Edge 13 …"
-   counts as the app's selection list does); the agent tools read `edges`.
+   (`FilletError`, `ChamferError`). A warning that leaves edges out (`skipLostEdges`'s chain
+   dropping) lists those edges the same way. **The message a person reads is unchanged**
+   ("Edge 13 …" counts as the app's selection list does); the agent tools read `edges`.
 4. **No facade change**: everything is built from `describe`, `properties`, `surfaceGeometry`,
    `edgeGeometry` and `closestPoints`. A free point as a measuring target is left out unless the
    kernel can already make a vertex shape without one.

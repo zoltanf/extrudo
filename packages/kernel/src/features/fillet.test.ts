@@ -797,3 +797,121 @@ describe('fillet', { timeout: 120_000 }, () => {
     );
   });
 });
+
+describe('the edges a failure blames, by name (ADR-0171, slice 2)', { timeout: 120_000 }, () => {
+  /** The edges of a status, without the midpoints. */
+  const named = (st: FeatureStatus) =>
+    (st.edges ?? []).map((e) => ({ body: e.body, name: e.name, faces: [...e.faces].sort() }));
+  const skipping = (id: string, sets: Parameters<typeof filletInputs>[0]): Feature => ({
+    ...testFeature(id, 'fillet'),
+    inputs: { ...filletInputs(sets), skipLostEdges: { kind: 'bool', value: true } },
+  });
+
+  it('too large: the picked edge with its two faces and its midpoint; the message as before', async () => {
+    const base = block();
+    const edge = between(cap, side(base.lines.bottom));
+    const first = ok(await run(testDocument(base.features)));
+    const ref = refTo(first, 'edge', edge);
+    const failed = await run(
+      testDocument([...base.features, fillet('F', [{ edges: [ref], radius: '50 mm' }])]),
+    );
+    const st = status(failed, 'F');
+    expect(st.status).toBe('error');
+    expect(st.message).toMatch(/^Radius 50 mm is too large for edge \d+ \(max ≈ [\d.]+ mm\)\.$/);
+    expect(named(st)).toEqual([
+      { body: 'B:0', name: edge, faces: [cap, side(base.lines.bottom)].sort() },
+    ]);
+    // The front top edge runs along x at y = 0, z = 20: its middle.
+    const at = st.edges?.[0]?.at ?? [];
+    expect(at.map((v) => round(v, 6))).toEqual([20, 0, 20]);
+    const fine = await run(
+      testDocument([...base.features, fillet('F', [{ edges: [ref], radius: '2 mm' }])]),
+    );
+    expect(status(fine, 'F')).toEqual({ status: 'ok' });
+  });
+
+  it('a chain left out with a warning is listed; the chains built are not', async () => {
+    const base = block();
+    const first = ok(await run(testDocument(base.features)));
+    const backName = between(cap, side(base.lines.top));
+    const front = refTo(first, 'edge', between(cap, side(base.lines.bottom)));
+    const right = refTo(first, 'edge', between(cap, side(base.lines.right)));
+    const back = refTo(first, 'edge', backName);
+    const result = await run(
+      testDocument([
+        ...base.features,
+        skipping('F', [
+          { edges: [front], radius: '2 mm' },
+          { edges: [right], radius: '2 mm' },
+          { edges: [back], radius: '25 mm' },
+        ]),
+      ]),
+    );
+    const st = status(result, 'F');
+    expect(st.status).toBe('warning');
+    expect(st.message).toMatch(/^1 of 3 edges left out of the fillet:/);
+    expect(named(st)).toEqual([
+      { body: 'B:0', name: backName, faces: [cap, side(base.lines.top)].sort() },
+    ]);
+  });
+
+  it('an edge no round can take: its name, failed', async () => {
+    const base = block();
+    const corner = between(side(base.lines.left), side(base.lines.bottom));
+    const first = ok(await run(testDocument(base.features)));
+    const rounded = [
+      ...base.features,
+      fillet('R', [{ edges: [refTo(first, 'edge', corner)], radius: '5 mm' }]),
+    ];
+    const second = ok(await run(testDocument(rounded)));
+    const face = `fillet:R:from:(${corner})`;
+    const smoothName = between(face, side(base.lines.bottom));
+    const smooth = refTo(second, 'edge', smoothName);
+    const failed = await run(
+      testDocument([...rounded, fillet('F', [{ edges: [smooth], radius: '2 mm' }])]),
+    );
+    const st = status(failed, 'F');
+    expect(st.status).toBe('error');
+    expect(st.message).toMatch(
+      /^Edge \d+ can't be filleted: it isn't a sharp edge between two faces of the body\.$/,
+    );
+    expect(named(st)).toEqual([
+      { body: 'B:0', name: smoothName, faces: [face, side(base.lines.bottom)].sort() },
+    ]);
+  });
+
+  it('one tangent chain with two radii: both picked edges, one of them first', async () => {
+    const base = block();
+    const l = base.lines;
+    const corners = [
+      between(side(l.bottom), side(l.right)),
+      between(side(l.right), side(l.top)),
+      between(side(l.top), side(l.left)),
+      between(side(l.left), side(l.bottom)),
+    ];
+    const first = ok(await run(testDocument(base.features)));
+    const rounded = fillet('F1', [
+      { edges: corners.map((name) => refTo(first, 'edge', name)), radius: '5 mm' },
+    ]);
+    const second = ok(await run(testDocument([...base.features, rounded])));
+    const a = refTo(second, 'edge', between(cap, side(l.bottom)));
+    const b = refTo(second, 'edge', between(cap, side(l.top)));
+    const result = await run(
+      testDocument([
+        ...base.features,
+        rounded,
+        fillet('F2', [
+          { edges: [a], radius: '1 mm' },
+          { edges: [b], radius: '2 mm' },
+        ]),
+      ]),
+    );
+    const st = status(result, 'F2');
+    expect(st.status).toBe('error');
+    expect(st.message).toMatch(/one chain of tangent edges, so they take one radius/);
+    const names = named(st).map((e) => e.name);
+    expect(names).toContain(a.id);
+    expect(names).toContain(b.id);
+    expect([a.id, b.id]).toContain(names[0]);
+  });
+});

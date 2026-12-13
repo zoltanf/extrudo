@@ -2,6 +2,7 @@ import type {
   AnnotationId,
   AnnotationReport,
   AttachmentId,
+  BlamedEdge,
   BodyId,
   ExtrudoDocument,
   Feature,
@@ -300,8 +301,11 @@ export interface EvalContext<I extends FeatureInputs = FeatureInputs> {
    * that can't be found throws a `KernelError` for the user.
    */
   resolve(ref: GeomRef, options?: ResolveOptions): ResolvedRef;
-  /** Adds a warning to the feature's status. */
-  warn(message: string): void;
+  /**
+   * Adds a warning to the feature's status, with the edges it left out by name
+   * (`FeatureStatus.edges`, ADR-0171): a fillet or chamfer that dropped chains.
+   */
+  warn(message: string, edges?: readonly BlamedEdge[]): void;
   /** What the definition's `prepare` resolved to (ADR-0071 §3); undefined without one. */
   prepared?: unknown;
 }

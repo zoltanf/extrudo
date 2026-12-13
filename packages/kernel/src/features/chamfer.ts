@@ -17,6 +17,7 @@ import type { TopoNames } from '../naming/names';
 import { type NamedShape, withHistory } from '../naming/ops';
 import type { ResolvedRef } from '../naming/resolve';
 import type { EvalContext, FeatureOutput, KernelFeatureDefinition } from '../recompute/types';
+import { blamedEdges, withEdges } from './blamed-edges';
 import { edgeResolver } from './lost-edges';
 import {
   buildRound,
@@ -168,6 +169,8 @@ function evaluateChamfer(ctx: EvalContext<ChamferInputs>): FeatureOutput {
   const made = new Map<BodyId, NamedShape>();
   for (const [body, picks] of byBody) {
     const shape = ctx.bodies.get(body) as ShapeHandle;
+    // Edges of this body by name, for the status (ADR-0171).
+    const edgesOf = (indices: readonly number[]) => blamedEdges(ctx, body, shape, indices);
     const build = (kept: readonly EdgePick[]): ReturnType<typeof kernel.chamfer> =>
       kernel.chamfer(
         shape,
@@ -184,7 +187,7 @@ function evaluateChamfer(ctx: EvalContext<ChamferInputs>): FeatureOutput {
         skip,
         budget,
         cost: (error) => (error instanceof ChamferError ? diagnosisCost(error.problems) : 1),
-        warn: (message) => ctx.warn(message),
+        warn: (message, left) => ctx.warn(message, left && edgesOf(left.map((p) => p.index))),
         limit: chamferLimit,
         stuck: (error) =>
           error instanceof ChamferError
@@ -197,7 +200,10 @@ function evaluateChamfer(ctx: EvalContext<ChamferInputs>): FeatureOutput {
     } catch (error) {
       if (error instanceof ChamferError) {
         const message = chamferMessage(error, picks);
-        throw new KernelError(budget.cutShort ? `${message} ${CUT_SHORT}` : message);
+        throw withEdges(
+          new KernelError(budget.cutShort ? `${message} ${CUT_SHORT}` : message),
+          edgesOf(chamferBlamed(error, picks)),
+        );
       }
       throw error;
     }
@@ -275,6 +281,23 @@ function flipAt(
     );
   }
   return face.index !== Math.min(...around);
+}
+
+/**
+ * The edges a chamfer failure blames, for `FeatureStatus.edges` (ADR-0171):
+ * each `too-large`, `unchamferable` or `mixed` chain, the edge its sentence
+ * names first (as `chamferMessage` picks it), then the rest of the chain.
+ */
+function chamferBlamed(error: ChamferError, picks: readonly EdgePick[]): number[] {
+  return error.problems.flatMap((problem) => {
+    if (problem.kind === 'mixed') {
+      const named = problem.edges.find((e) => picks.some((p) => p.index === e));
+      return named === undefined ? problem.edges : [named, ...problem.edges];
+    }
+    if (problem.kind !== 'too-large' && problem.kind !== 'unchamferable') return [];
+    const named = picks.find((p) => problem.edges.includes(p.index)) ?? picks[0];
+    return named === undefined ? problem.edges : [named.index, ...problem.edges];
+  });
 }
 
 // ----------------------------------------------------------------- messages

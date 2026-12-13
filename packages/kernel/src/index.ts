@@ -53,6 +53,7 @@ export {
   importReferences,
 } from './import-rebuild';
 export {
+  type BodyTopology,
   type Box,
   type Inspection,
   type InspectKind,
@@ -60,6 +61,7 @@ export {
   type ItemMeasure,
   itemBox,
   type Line3,
+  type NamedTarget,
   type PairMeasure,
   pairMeasure,
   unionBox,
