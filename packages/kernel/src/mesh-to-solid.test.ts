@@ -520,6 +520,54 @@ function twistedChamferMesh(w0: number, w1: number, steps = 24): TriangleMesh {
   return { positions: Float64Array.from(positions), indices: Uint32Array.from(indices) };
 }
 
+/**
+ * A 40 x 30 x 10 box with its upright edges rounded 5 mm and a 1 mm chamfer
+ * round the top, as an STL writer would mesh it: three rings of nodes (the
+ * foot, the chamfer's lower edge, its upper edge), `steps` facets to a
+ * corner's quarter turn, coordinates in single precision. The chamfer is a
+ * plane along each side and a cone round each corner.
+ */
+function chamferedRoundedBoxMesh(steps = 36): TriangleMesh {
+  const [L, W, H, R, C] = [40, 30, 10, 5, 1];
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const ring = (z: number, r: number) => {
+    const first = positions.length / 3;
+    const corners = [
+      [L - R, W - R, 0],
+      [R, W - R, 90],
+      [R, R, 180],
+      [L - R, R, 270],
+    ] as const;
+    for (const [x, y, start] of corners) {
+      for (let k = 0; k <= steps; k++) {
+        const angle = ((start + (90 * k) / steps) * Math.PI) / 180;
+        positions.push(
+          Math.fround(x + r * Math.cos(angle)),
+          Math.fround(y + r * Math.sin(angle)),
+          z,
+        );
+      }
+    }
+    return first;
+  };
+  const rings = [ring(0, R), ring(H - C, R), ring(H, R - C)] as const;
+  const count = 4 * (steps + 1);
+  const foot = positions.length / 3;
+  positions.push(L / 2, W / 2, 0, L / 2, W / 2, H);
+  for (let i = 0; i < count; i++) {
+    const j = (i + 1) % count;
+    for (const [low, high] of [
+      [rings[0], rings[1]],
+      [rings[1], rings[2]],
+    ] as const) {
+      indices.push(low + i, low + j, high + j, low + i, high + j, high + i);
+    }
+    indices.push(foot, rings[0] + j, rings[0] + i, foot + 1, rings[2] + i, rings[2] + j);
+  }
+  return { positions: Float64Array.from(positions), indices: Uint32Array.from(indices) };
+}
+
 /** The signed volume of a triangle mesh. */
 function volumeOfMesh({ positions, indices }: TriangleMesh): number {
   const at = (i: number) => positions[i] as number;
@@ -1070,6 +1118,50 @@ describe('Kernel.meshToSolid, prismatic', { timeout: 300_000 }, () => {
         kernel.release(chamfered);
       }
       expectStepRoundTrip(kernel, shape, 'prismatic 26: plate with a window');
+    } finally {
+      kernel.release(shape);
+    }
+  });
+
+  // 27 (2026-12-13): a chamfer that runs round a rounded corner is a cone between two flat chamfer
+  // faces, touching each along a line. Each plane took in the cone's first facets (2.5° of a 5 mm
+  // corner is 0.005 mm off the plane) and tilted by microns, so plane and cone crossed up to 0.15 mm
+  // from that line: curved slivers, and a rim that refused every chamfer above 0.004 mm.
+  it('27: a chamfer round a rounded corner meets its flat neighbours along straight lines', () => {
+    const mesh = chamferedRoundedBoxMesh();
+    const volume = volumeOfMesh(mesh);
+    const { shape, report } = prismatic(kernel.meshFrom(mesh));
+    try {
+      expect(report).toMatchObject({ planes: 10, cylinders: 4, cones: 4, rebuild: 'exact' });
+      expect(kernel.count(shape, 'face')).toBe(18);
+      expect(Math.abs(kernel.properties(shape).volume / volume - 1)).toBeLessThan(1e-4);
+      const { faces, edges } = kernel.describe(shape);
+      expect(edges.filter((edge) => edge.length < 0.01)).toEqual([]);
+      const between = (a: string, b: string) =>
+        edges.filter((edge) => {
+          const kinds = edge.faces.map((f) => faces[f]?.type).sort();
+          return (
+            kinds.length === 2 && kinds[0] === [a, b].sort()[0] && kinds[1] === [a, b].sort()[1]
+          );
+        });
+      // Each cone touches two flat chamfer faces along a line and ends on the top face in an arc.
+      const touching = between('cone', 'plane').filter((edge) => edge.type !== 'circle');
+      expect(touching.map((edge) => edge.type)).toEqual(Array(8).fill('line'));
+      for (const edge of touching) expect(edge.length).toBeCloseTo(Math.SQRT2, 3);
+      expect(edges).toHaveLength(40);
+      // The top face's rim: one chain of 4 lines and 4 arcs.
+      const rim = edges.flatMap((edge, i) => {
+        return Math.abs((edge.midpoint[2] as number) - 10) < 1e-6 ? [i] : [];
+      });
+      expect(rim).toHaveLength(8);
+      const again = kernel.chamfer(shape, rim, { mode: 'equal', distance: 0.2 }).shape;
+      try {
+        expect(kernel.isValid(again)).toBe(true);
+        expect(kernel.count(again, 'face')).toBe(26);
+      } finally {
+        kernel.release(again);
+      }
+      expectStepRoundTrip(kernel, shape, 'prismatic 27: chamfered rounded corners');
     } finally {
       kernel.release(shape);
     }

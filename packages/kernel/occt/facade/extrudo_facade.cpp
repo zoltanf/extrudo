@@ -11297,7 +11297,8 @@ private:
    * Prismatic's rebuild and verification (ADR-0097 §3): snaps each cylinder
    * to the planes it is tangent or square to (a sphere to the cylinders it
    * shares a radius with, a cone or a torus to its cylinder's or end plane's
-   * axis, a torus's spine to the plane it touches) and
+   * axis, a plane to the cone it touches along a line, a torus's spine to
+   * the plane it touches) and
    * makes one oversized face per surface, splits space with
    * BOPAlgo_MakerVolume, keeps the cells inside the mesh, merges them, and
    * checks the solid against the mesh.
@@ -11583,6 +11584,99 @@ private:
         if (std::fabs(a.Dot(n)) <= cosOne) continue;
         cone.direction = gp_Dir(a.Dot(n) < 0 ? gp_XYZ(-n.X(), -n.Y(), -n.Z()) : n);
         break;
+      }
+    }
+
+    // A plane that touches a cone along a line (a chamfer that runs round a
+    // rounded corner between two flat chamfers, a drafted wall at a rounded
+    // corner). Fitted apart they miss each other by microns, and the plane
+    // takes in the cone's first facets and tilts: they then cross far from
+    // that line (2 microns of gap at radius 5 is 0.14 mm) and leave slivers
+    // no chamfer or fillet gets past. So the plane becomes the cone's tangent
+    // plane nearest to its fit. A plane a cylinder or an axis already hangs on
+    // stays, and so does one an earlier cone set: there the cone moves, its
+    // apex along its axis onto the plane and its half-angle to the plane's.
+    {
+      const double oneDegree = M_PI / 180;
+      auto holds = [&](const MeshSurface& s) {
+        for (int r : s.regions)
+          for (int n : regions[r].nodes)
+            if (distanceToSurface(s, meshNode(n)) > tolerance) return false;
+        return true;
+      };
+      auto tangentCylinder = [&](const MeshSurface& p, const MeshSurface& c) {
+        const gp_XYZ n = p.direction.XYZ();
+        return c.kind == 1 && std::fabs(c.direction.XYZ().Dot(n)) < sinOne &&
+               std::fabs(std::fabs((c.origin.XYZ() - p.origin.XYZ()).Dot(n)) - c.radius) <= tolerance;
+      };
+      std::vector<char> settled(surfaceCount, 0);
+      for (int i = 0; i < surfaceCount; ++i) {
+        const MeshSurface& p = surfaces[i];
+        if (p.kind != 0) continue;
+        for (int other : adjacent[i]) {
+          const MeshSurface& s = surfaces[other];
+          if (s.kind != 1 && s.kind != 2 && s.kind != 4) continue;
+          if (std::fabs(s.direction.XYZ().Dot(p.direction.XYZ())) > cosOne || tangentCylinder(p, s)) settled[i] = 1;
+        }
+      }
+      for (int i = 0; i < surfaceCount; ++i) {
+        MeshSurface& cone = surfaces[i];
+        if (cone.kind != 2 || !(std::sin(cone.semiAngle) > 2 * sinOne)) continue;
+        const gp_XYZ a = cone.direction.XYZ();
+        std::vector<int> touching;
+        for (int other : adjacent[i]) {
+          const MeshSurface& p = surfaces[other];
+          if (p.kind != 0) continue;
+          const double t = std::fabs(a.Dot(p.direction.XYZ()));
+          if (std::fabs(std::asin(std::min(1.0, t)) - cone.semiAngle) <= oneDegree) touching.push_back(other);
+        }
+        // The cone onto the first settled plane that it can take.
+        for (int other : touching) {
+          if (!settled[other]) continue;
+          const MeshSurface& p = surfaces[other];
+          const gp_XYZ n = p.direction.XYZ();
+          MeshSurface moved = cone;
+          moved.origin = gp_Pnt(cone.origin.XYZ() + (p.origin.XYZ() - cone.origin.XYZ()).Dot(n) / a.Dot(n) * a);
+          moved.semiAngle = std::asin(std::min(1.0, std::fabs(a.Dot(n))));
+          if (!holds(moved)) continue;
+          cone = moved;
+          break;
+        }
+        // Where the cylinder on the cone's axis touches its own planes: a
+        // plane that touches the cone along the same direction does so
+        // exactly there, so that all four meet in one point.
+        std::vector<gp_XYZ> contacts;
+        for (int other : adjacent[i]) {
+          const MeshSurface& c = surfaces[other];
+          if (c.kind != 1 || std::fabs(c.direction.XYZ().Dot(a)) <= cosOne) continue;
+          for (int q : adjacent[other])
+            if (surfaces[q].kind == 0 && tangentCylinder(surfaces[q], c)) contacts.push_back(surfaces[q].direction.XYZ());
+        }
+        const gp_XYZ apex = cone.origin.XYZ();
+        for (int other : touching) {
+          if (settled[other]) continue;
+          MeshSurface& p = surfaces[other];
+          const gp_XYZ n = p.direction.XYZ();
+          const double t = a.Dot(n);
+          gp_XYZ e = n - t * a;
+          if (!(e.Modulus() > 1e-9)) continue;
+          e.Normalize();
+          for (const gp_XYZ& m : contacts) {
+            gp_XYZ radial = m - m.Dot(a) * a;
+            if (!(radial.Modulus() > 1e-9)) continue;
+            radial.Normalize();
+            if (std::fabs(radial.Dot(e)) <= cosOne) continue;
+            e = radial.Dot(e) < 0 ? radial.Reversed() : radial;
+            break;
+          }
+          MeshSurface moved = p;
+          const gp_XYZ normal = (t < 0 ? -1.0 : 1.0) * std::sin(cone.semiAngle) * a + std::cos(cone.semiAngle) * e;
+          moved.direction = gp_Dir(normal);
+          moved.origin = gp_Pnt(p.origin.XYZ() - (p.origin.XYZ() - apex).Dot(normal) * normal);
+          if (!holds(moved)) continue;
+          p = moved;
+          settled[other] = 1;
+        }
       }
     }
 

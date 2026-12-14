@@ -4094,3 +4094,49 @@ pieces), at 0.01 and 0.05 mm and at Auto (`mesh-to-solid-files.test.ts`: 69 plan
 takes a chamfer" (a 40 × 30 × 5 plate with a 10 × 6 window: 24 edges, each of two faces, and the window’s top rim
 chamfered by 0.8 mm; on the old build the edge list holds edges of one face). The OCCT input hash went
 `occt-4e88645834c1` → `occt-98e030ffedc1` (built locally; CI publishes it on the first push).
+
+### Amendment, 2026-12-13b: a plane that touches a cone (the exact rebuild)
+
+**Finding.** A chamfer that runs round a rounded corner is a cone between two flat chamfer faces, and it touches
+each along a straight line. On the same panel as above the two cones met their planes along ellipse and hyperbola
+arcs instead, up to 0.146 mm from that line, with edges of 0.00001, 0.006 and 0.009 mm beside them. The top face's
+rim (three lines and two arcs, one tangent chain) refused every chamfer above 0.004 mm, and a fillet on it ended in
+a WASM `RuntimeError`. The STL is exact there. The cone's first facets (2.5°) lie 0.004 to 0.005 mm off the flat
+chamfer face, inside the 0.01 mm tolerance: the plane's region takes them, and the fitted plane tilts by about
+4 µm over 88 mm. Two surfaces that miss tangency by a gap δ at radius r cross √(2 r δ) from the line they should
+share: 2 µm at 5 mm is 0.14 mm. Cylinders never showed it because each is snapped to its tangent planes; a cone
+only took its cylinder's axis.
+
+**Rule.** In `rebuildPrismatic`, after the cone's axis snap and before the tori: a plane next to a cone whose
+normal is within 1° of the cone's tangent planes becomes **the cone's tangent plane nearest to its fit** (through
+the apex, normal `±sin α · axis + cos α · e`, `e` the plane's own normal with its axial part taken out), when
+its nodes stay within the tolerance. Where the cylinder on the cone's axis touches a plane of its own along `e`
+within 1°, `e` is that plane's normal, so that the cylinder, its plane, the cone and the cone's plane meet in one
+point. A plane that is **settled** does not move: one square to a neighbouring cylinder's, cone's or torus's axis,
+one a cylinder is tangent to, or one an earlier cone set. There the cone moves instead, its apex along its axis
+onto the plane and its half-angle to the plane's, when its nodes stay within the tolerance. Cones under about 2°
+are left alone (the sign of the plane's side is lost).
+
+**Rejected.** The cone as the one that moves, as a cylinder does (its axis would leave the corner cylinder's, and
+their shared circle with it); a tighter segmentation or a refit of the plane without the cone's facets
+(single-precision coordinates alone leave a gap: 1.5e-5 mm at 170 mm is 0.012 mm from the line); a fuzzy value on
+`BOPAlgo_MakerVolume` (not tried: it would act on every pair of faces).
+
+**Not solved.** A closed loop of cones and planes whose axes differ (four corners whose side walls are not exactly
+parallel) is over-determined: the last plane is exact to one of its two cones only (by construction; no test or
+file shows it yet). And a mesh with facets under about 2° still falls back to the hybrid rebuild on such a part:
+with the kernel's own mesher at 1.29° and 1.67° the side walls take the first facets of the corner's cylinder, and
+the cylinder's face, sized from its own nodes, ends short of the wall (gaps of 6e-6 and 1.5e-4 mm); the
+hand-built box at 1.25° is hybrid too.
+
+**Results.** The panel: 128 → 122 edges (104 lines, 18 circles; 6 ellipse and 4 hyperbola arcs before), shortest
+edge 0.118 mm, 45 faces, valid, the same volume. Its top rim takes a chamfer and a fillet of 0.2 and of 0.5 mm.
+22 of the 122 edges refuse a 0.2 mm chamfer alone (29 of 128 before): 19 are smooth joins (15 plane to cylinder,
+4 plane to cone), 3 are one chain that ends on a corner of the part where a 4 mm arc meets a flat face at 14.5°
+(the mesh's own shape; the chain takes up to 0.127 mm). A hand-built 40 × 30 × 10 box with 5 mm corners and a 1 mm
+chamfer round the top, old facade → new: at 2.5° facets exact on both, 56 edges (12 ellipses) → 40 (28 lines, 12
+circles); at 5° hybrid (108 edges) → exact (40 edges); at 1.25° hybrid on both. Slice 3's matrix (`run.sh
+prismatic`) and the 41-file corpus at Auto (spike case `F`): the same on every line but the times (10 exact,
+29 hybrid, 2 refused, no invalid body, 97,280 edges). Test: `mesh-to-solid.test.ts` "27: a chamfer round a rounded
+corner meets its flat neighbours along straight lines" (that box, meshed by hand in three rings; on the old build
+it has eight edges under 0.01 mm). The OCCT input hash went `occt-98e030ffedc1` → `occt-297612cba8fa`.
