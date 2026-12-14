@@ -2,6 +2,17 @@
 
 One line per completed roadmap task, newest first. Dates are absolute.
 
+## v0.12.0 (2026-12-14)
+
+- 2026-12-14 · **Other CAD files (desktop)**: the bundled converter is cadmpeg 0.7.7 (was 0.7.2); a SolidWorks part that converted with no solid before now comes in as one.
+- 2026-12-13 · **Agents can edit a sketch**: `edit_sketch` removes, moves, re-dimensions and adds shapes in an existing sketch in one undo step, keeping curve ids, and sketch answers say what is still free (`freedom`) and list the dimensions.
+- 2026-12-13 · **Agents can measure**: the MCP tools `measure` (distance, clearance and angle between named faces, edges and bodies) and `get_topology` (a body's faces and edges by name), and a failed fillet or chamfer names its edges in `problems`.
+- 2026-12-13 · **Agent tools, round two**: an agent can delete, rename and group parameters (`remove_parameter`, `rename_parameter`, `set_parameters`), put a feature `after` or `before` another and move features and the marker, export named bodies and gets a note when the design changed in the app; `check_interference` lists what it checked, `screenshot` waits for the 3D view and a sketch's curves come with their endpoints (ADR-0171).
+- 2026-12-13 · **Mesh to Solid: chamfers that run round a rounded corner convert cleanly**: where such a chamfer's curved part met its flat parts, a converted body had tiny curved leftover edges, and the rim next to it refused every chamfer (above 0.004 mm) and crashed a fillet; the faces now meet along a straight line, and the rim takes both (a panel: 128 → 122 edges) (ADR-0097).
+- 2026-12-13 · **Mesh to Solid: chamfers and fillets work around cutouts**: a converted part with a rectangular cutout or pocket kept tiny leftover edges at the cutout's inside corners, and a chamfer or fillet on any edge of the face they lay in failed at every size ("can't be chamfered with 0.8 mm, or with anything smaller"); the leftovers are removed now (a panel with three cutouts: 224 → 128 edges) (ADR-0097).
+- 2026-12-13 · **Orbit and zoom about what is under the pointer**: an orbit now turns about the spot of the part under the pointer where the drag starts, and the wheel zooms onto the part under the pointer, so a detail you zoomed in on stays in view while you turn it instead of swinging off the screen; an orbit that starts beside the part turns about what is in the middle of the view, at the part's depth.
+- 2026-12-13 · **Export button from Send to Slicer**: in the desktop app, opening the Export dialog from the Send to Slicer tile and clicking Export STL (or 3MF, STEP) saves the file again instead of handing it to the slicer; Enter still opens it in the slicer.
+
 ## v0.11.0 (2026-12-12)
 
 - 2026-12-10 · **Other CAD files (desktop)**: the bundled converter is cadmpeg 0.7.2 (was 0.6.8): a part with several configurations comes in as its active configuration only (before, they came in on top of each other), and some parts that gave no solid now convert.

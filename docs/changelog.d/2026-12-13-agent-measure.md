@@ -1,1 +1,0 @@
-- 2026-12-13 · **Agents can measure**: the MCP tools `measure` (distance, clearance and angle between named faces, edges and bodies) and `get_topology` (a body's faces and edges by name), and a failed fillet or chamfer names its edges in `problems`.

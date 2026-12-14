@@ -1,26 +1,26 @@
 {
-  "version": "0.7.2",
+  "version": "0.7.7",
   "repository": "https://github.com/cadmpeg/cadmpeg",
   "archives": {
     "x86_64-unknown-linux-gnu": {
       "file": "cadmpeg-x86_64-unknown-linux-gnu.tar.xz",
-      "sha256": "508aaa1c25a73c3c9675d768571bb6f5a2a8b1abbf466b68ad44df1888affeb4"
+      "sha256": "1be51607f6e6f0404ac7f005ce596fd34cf8cca837a8457d6c2f959a480a5701"
     },
     "aarch64-unknown-linux-gnu": {
       "file": "cadmpeg-aarch64-unknown-linux-gnu.tar.xz",
-      "sha256": "eba8bb7a8d4c5e1271253fe1761784adc55bd3b41b991ba2cfbe6df308cfab12"
+      "sha256": "3332162c157f09a0634b1f53f5d34a31ce3c7186e8c4393c6186bb04311c5446"
     },
     "x86_64-apple-darwin": {
       "file": "cadmpeg-x86_64-apple-darwin.tar.xz",
-      "sha256": "baa8a24f471db39c25698b99260628eca3c9d604449f1cd77400135bc41472d0"
+      "sha256": "fceba02283a6bfe61b11479da2a034b8f61990b345e8f80624e45b3d833d9d80"
     },
     "aarch64-apple-darwin": {
       "file": "cadmpeg-aarch64-apple-darwin.tar.xz",
-      "sha256": "3c171d38803e76edc8ed49aaac317a92634b1c3b155800a94a2fd911f48c44a6"
+      "sha256": "744c1688430390f332c1bd61bc389933c23cbb0da054bcae1cecd08010da6ccd"
     },
     "x86_64-pc-windows-msvc": {
       "file": "cadmpeg-x86_64-pc-windows-msvc.zip",
-      "sha256": "c2d44481eff2fea5afdcb1d94b8c3369e619a97adf140f086a2fbf0056326e5f"
+      "sha256": "1ba22fc427a1e27d3d7d5101586172011f5d40a66c7d954b1cfa2b29fe1b845a"
     }
   }
 }

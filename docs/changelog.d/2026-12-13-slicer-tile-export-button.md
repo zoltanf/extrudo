@@ -1,1 +1,0 @@
-- 2026-12-13 · **Export button from Send to Slicer**: in the desktop app, opening the Export dialog from the Send to Slicer tile and clicking Export STL (or 3MF, STEP) saves the file again instead of handing it to the slicer; Enter still opens it in the slicer.
