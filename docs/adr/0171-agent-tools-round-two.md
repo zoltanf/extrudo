@@ -126,8 +126,22 @@ name, and the agent tools on top of them.
 4. **No facade change**: everything is built from `describe`, `properties`, `surfaceGeometry`,
    `edgeGeometry` and `closestPoints`. A free point as a measuring target is left out unless the
    kernel can already make a vertex shape without one.
-5. The agent tools (`measure`, a body's faces, `problems` entries with their edges) are slice 2's
-   second half and land after slice 1.
+5. **The agent tools** (`apps/web/src/agent/`), read tools: no undo step, no `revision` bump.
+   - `measure { items }`, one or two targets `{ body, face | edge | edgeBetween: [f, f] | vertex }`
+     (names; none of the four measures the body; a feature id stands for the body it made; no
+     free point). It answers the kernel's `Inspection` with its field names, rounded to 3
+     decimals, each item prefixed with its `body` and the name given (`face`, `edge` with
+     `edgeBetween` if given, `vertex`): `{ items, bbox?, pair? }`, `pair` being the distance
+     with its two points, the angle and the centre distance (two bodies: the clearance). A name
+     the body doesn't have is refused with its input path (`items.1.face: …`) and "get_topology
+     lists a body's face and edge names."
+   - `get_topology { body, edges? }` answers `{ body, counts, faces, edges? }`, each with its
+     `name` and measure; an edge also has `edgeBetween: [f, f]` when it lies between exactly two
+     faces and its name is the one they make (else `faces`: an edge with `@n` on its name can't
+     be said as `edgeBetween`). Past the limit: `{ body, counts, over: true, limit }`.
+   - Failed or shortened fillets and chamfers show `edges: [{ body, edge, edgeBetween?, at }]` in
+     their timeline entry (`get_design`, `get_feature`, every change's `problems`); the message
+     is unchanged.
 
 ## Amendment (slice 3, 2026-12-13): editing a sketch, and what is still free
 
@@ -147,7 +161,15 @@ changed and it didn't follow.
      curve's points there, and with each of them every point joined to it by `coincident`
      constraints (so a corner stays a corner), then the solve has the last word: a move a
      dimension or constraint doesn't allow comes back. The curve keeps its id, so the profiles
-     and references built on the sketch stay.
+     and references built on the sketch stay. **`set` solves itself**: the shell's settle rule
+     (`settleSketches`, scope `'changed'`) solves a sketch only when its dimension values
+     changed, it lost a constraint or it is new, never after a geometry-only move, so the tool
+     solves the moved sketch with the host's `solveSketch` and stores the result with one
+     `setSketchGeometry`. A point held by a `fix` constraint or by a projection doesn't move,
+     nor does anything joined to it. Moves that don't solve while the stored sketch does are
+     refused; a sketch that didn't solve before takes them as given. Moves are never stored
+     unsolved: while the solver isn't in, `set` is refused ("The sketch solver isn't ready: try
+     again.").
    - `dimensions`: `{ id, expression }` gives an existing dimension a new expression (core's
      `updateSketchDimension`): the way to change a size that was drawn with a plain value in a
      dimension (`'40 mm'`), which no user parameter reaches.
@@ -167,8 +189,13 @@ changed and it didn't follow.
    `freedom: { dof, free?, over? }`: the degrees of freedom left, the ids of the curves that can
    still move, and the constraints and dimensions that conflict, as the sketch's own status
    colours them (`sketchStatus`). `dof: 0` means every size and position follows its dimensions.
-   The host gets `sketchFreedom(feature)`, which solves the stored sketch with the shell's solver
-   and changes nothing.
+   The host gets `solveSketch(feature, data?)` (replacing a `sketchFreedom(feature)` planned
+   here), which solves the stored sketch, or a changed copy of it, with the shell's solver and
+   changes nothing: `freedom` reads its `status`, and `set` (point 1) needs the solve of a copy
+   because the settle rule doesn't solve a geometry-only move. It never runs on the shell's
+   solver while the person has a sketch open (that solver is the open sketch's, and a solve ends
+   a drag): it answers nothing then, so `get_feature` leaves `freedom` out while the person is
+   sketching (the change tools are refused then anyway).
 5. **Plain numbers stay undimensioned** (slice 1, point 8): `freedom` is how the agent sees it,
    and redrawing the shape with expressions (`remove` and `add`) is the fix. So that an arc can
    reach `dof: 0` its shape takes an optional `radius` expression, kept as a radius dimension.

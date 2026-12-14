@@ -33,14 +33,15 @@ parameter names: `'40 mm'`, `'width / 2'`, `'2 * wall + 0.4 mm'`.
    and re-pointing the features (every expression follows the new name),
    `remove_parameter` for one nothing uses (a used one is refused and the
    answer names its users).
-3. **Make one change per call.** `add_sketch`, `add_feature`, `edit_feature`,
+3. **Make one change per call.** `add_sketch`, `edit_sketch`, `add_feature`, `edit_feature`,
    `set_parameter(s)`, `suppress`, `rename`, `remove`, `move_feature`. Each
    answers `problems`: the features whose status is `error` or `warning`
    after the recompute, and the design's `revision` (see below).
 4. **Check after each change.** Read `problems`; call `get_design` when unsure,
    and `screenshot` to see the part. `get_bodies` gives each body's volume and
-   bounding box, which is the quickest way to confirm a size; pictures are for
-   shape, not size. Check with targeted views: `screenshot` takes a `view`
+   bounding box, which is the quickest way to confirm a size, and `measure`
+   the distance between two faces or bodies (see "Measuring"); pictures are
+   for shape, not size. Check with targeted views: `screenshot` takes a `view`
    (`'top'`, `'front'`, … or a direction), `bodies` to show only some, a
    `section` to look inside (`{ "plane": "xy", "offset": "10 mm" }` with
    `view: "top"` is a floor plan), `overlays: false` and a `size` up to 1536.
@@ -53,7 +54,7 @@ parameter names: `'40 mm'`, `'width / 2'`, `'2 * wall + 0.4 mm'`.
    names them and the hidden ones: pass `bodies` (hidden ones included) to
    check those.
 6. **Fix, don't pile on.** A feature in `error` makes everything after it
-   suspect. Fix it (`edit_feature`, or `undo`) before adding more.
+   suspect. Fix it (`edit_feature`, `edit_sketch`, or `undo`) before adding more.
 
 ## Features
 
@@ -101,6 +102,36 @@ reason, when it would come before one it builds on), and `move_marker`
 (`after` or `before` a feature) rolls the model back to see an earlier state
 or forward again: put it back at the end (`after` the last feature) when you
 are done, or the person finds the model half drawn.
+
+## Changing a sketch
+
+`edit_sketch` changes a sketch that is already there, in one undo step, and
+keeps its curves' ids, so the profiles and the features built on them stay.
+Read the ids first: `get_feature` on the sketch lists its `curves` (id, type,
+`from`, `to`, `center`, `radius`) and its `dimensions` (id, `parameter`,
+`expression`, `value`, and `on`, the curves it measures). Then give any of:
+
+- `remove`: curve and dimension ids. A curve takes its constraints and
+  dimensions with it. A dimension whose parameter another expression uses is
+  refused, and the answer names the users.
+- `set`: `{ "curve": "<id>", "to": [x, y] }` moves a curve (`from`, `to`,
+  `center`, `radius`, plain mm). The curves joined to it follow, then the
+  sketch is solved: a move a dimension doesn't allow comes back, and `unmet`
+  lists it.
+- `dimensions`: `{ "id": "<id>", "expression": "55 mm" }`. This is how you
+  change a size drawn with a plain value (`"40 mm"`), which no parameter
+  reaches. A dimension's `parameter` (`d3`) is a name other expressions may
+  use; `rename_parameter` gives it a better one.
+- `add`: shapes as `add_sketch` takes them.
+
+They run in that order. **Read `freedom`** in the answers of `add_sketch`,
+`edit_sketch` and `get_feature`: `dof` is how many ways the sketch can still
+move, `free` lists the curves that can, `over` what conflicts. `dof: 0` means
+every size and position follows its dimensions. Plain numbers leave curves
+free: they stay where they were drawn and don't follow a parameter. To pin a
+shape, redraw it with expressions: `remove` it and `add` it again with
+parameter names in its points and sizes, in one `edit_sketch`. An arc takes a
+`radius` expression for that. `edit_feature` doesn't change sketches.
 
 ## When the person changes the design too
 
@@ -150,6 +181,36 @@ names, never from an index or a position:
 
 Feature ids come from the answers (`add_feature` returns `[{ id, name }]`) and
 from `get_design`'s timeline.
+
+## Measuring
+
+`measure` answers what a picture can't: sizes, gaps and angles, exact, in mm.
+Its targets are named, never numbered:
+
+- **Names come from `get_topology { body }`**: the body's faces, each with its
+  name, surface (`plane`, `cylinder`, …) and measure (area, centroid, a plane's
+  `normal`, a cylinder's `axis` and `radius`). With `edges: true` every edge
+  too, each with its length and the two faces it lies between as `edgeBetween`
+  (or `faces`, when it isn't between exactly two). `get_feature` and
+  `list_annotations` give names as well. A body with more than 2000 faces and
+  edges answers only `counts` and `over: true`: ask without `edges`, or measure
+  a face you know by name.
+- **`measure { items }` takes one or two**: `{ "body": "<id>" }` alone is the
+  body (volume, area, box); add one of `face`, `edge`, `edgeBetween: [f, f]`
+  or `vertex` for a part of it. Two faces give the width or gap between them
+  (`pair.distance`, with the two closest points and the `angle`), two bodies
+  the clearance (`0` when they touch). No free point in space: pick a vertex
+  or measure from a face.
+- **A name that isn't there is refused with its place** (`items.1.face: …`):
+  names change when the model does, so read `get_topology` again after a
+  change instead of reusing old ones.
+- **A failed or shortened fillet or chamfer names its edges**: the feature's
+  entry in `problems` (and `get_design`, `get_feature`) has `edges: [{ body,
+  edge, edgeBetween?, at }]`, `at` the edge's midpoint in world mm. Pass
+  `edgeBetween` straight to `edit_feature`, or `measure` the `edge`, to see
+  how long it is before choosing a smaller distance. The message
+  ("Edge 13 …") counts as the app's selection list does: use `edges`, not the
+  number.
 
 ## How bodies look
 
@@ -251,4 +312,4 @@ file's path and the names of the bodies written.
 - `references/api.md`: every feature type, its inputs and its faces.
 - `references/examples.md`: worked examples, as the exact tool calls: a box
   with a lid, parameters in groups with a feature put before another, a
-  parametric bracket, and notes on it.
+  parametric bracket, notes on it, and checking a fit gap with `measure`.

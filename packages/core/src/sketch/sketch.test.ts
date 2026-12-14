@@ -18,6 +18,7 @@ import {
   setSplineRho,
   setSplineTangent,
   setText,
+  updateSketchDimension,
 } from './commands';
 import {
   emptySketchData,
@@ -1175,6 +1176,34 @@ describe('removeFromSketch', () => {
     expect(remove({ dimensions: ['h' as DimensionId] })).toThrow(
       'The sketch has no dimension "h".',
     );
+  });
+
+  it("refuses __proto__ and constructor as ids, and leaves Object's prototype alone", () => {
+    const remove = (payload: Omit<Parameters<typeof removeFromSketch>[0], 'feature'>) => () =>
+      applyCommand(doc(), removeFromSketch({ feature: fid('s1'), ...payload }));
+    const update = (id: string) => () =>
+      applyCommand(
+        doc(),
+        updateSketchDimension({
+          feature: fid('s1'),
+          id: id as DimensionId,
+          changes: { expr: '3 mm' },
+        }),
+      );
+    for (const id of ['__proto__', 'constructor']) {
+      expect(remove({ entities: [eid(id)] })).toThrow(`The sketch has no entity "${id}".`);
+      expect(remove({ constraints: [id as ConstraintId] })).toThrow(
+        `The sketch has no constraint "${id}".`,
+      );
+      expect(remove({ dimensions: [id as DimensionId] })).toThrow(
+        `The sketch has no dimension "${id}".`,
+      );
+      expect(update(id)).toThrow(CommandError);
+      expect(update(id)).toThrow(`The sketch has no dimension "${id}".`);
+    }
+    expect(({} as { expr?: unknown }).expr).toBeUndefined();
+    expect(Object.hasOwn(Object, 'expr')).toBe(false);
+    expect(Object.hasOwn(Object.prototype, 'expr')).toBe(false);
   });
 });
 

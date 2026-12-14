@@ -125,9 +125,15 @@ const shape = z.discriminatedUnion('shape', [
     })
     .describe('Lines joined end to end; closed joins the last point to the first.'),
   z
-    .object({ shape: z.literal('arc'), start: vec2, end: vec2, through: vec2 })
+    .object({
+      shape: z.literal('arc'),
+      start: vec2,
+      end: vec2,
+      through: vec2,
+      radius: expr('Its radius, kept as a radius dimension').optional(),
+    })
     .describe(
-      'An arc from start to end through a third point, on its side; through only places it (no dimension is kept for it).',
+      'An arc from start to end through a third point, on its side; through only places it (no dimension is kept for it). radius keeps its radius as a dimension.',
     ),
   z
     .object({ shape: z.literal('slot'), from: vec2, to: vec2, width: expr('Its width') })
@@ -135,6 +141,29 @@ const shape = z.discriminatedUnion('shape', [
 ]);
 
 export type SketchShape = z.infer<typeof shape>;
+
+// --- Editing a sketch (ADR-0171 slice 3) -----------------------------------------
+
+const mm2 = (what: string) => z.tuple([z.number(), z.number()]).describe(`${what}, sketch mm.`);
+
+/** One curve's new geometry, as `edit_sketch` takes it. */
+const sketchSet = z
+  .strictObject({
+    curve: z.string().min(1).describe("The curve's id (get_feature's curves[].id)."),
+    from: mm2('Where its start goes (a line or an arc)').optional(),
+    to: mm2('Where its end goes (a line or an arc)').optional(),
+    center: mm2('Where its centre goes (a circle, an arc or an ellipse)').optional(),
+    radius: z
+      .number()
+      .positive()
+      .optional()
+      .describe("Its radius, mm (a circle or an arc: an arc's ends move along their rays)."),
+  })
+  .describe(
+    'An existing curve moved: plain numbers. Points joined to the ones moved (coincident) go along, then the sketch is solved, so a dimension or constraint has the last word.',
+  );
+
+export type SketchSet = z.infer<typeof sketchSet>;
 
 // --- Sheets (P6-24 S6) ---------------------------------------------------------
 
@@ -270,7 +299,7 @@ export const TOOL_SCHEMAS = {
   },
   get_feature: {
     description:
-      "One feature: its type, name, status and inputs as the API's plain values (what add_feature and edit_feature take); a sketch lists its plane, frame (world mm), profiles, regions (each profile's area, box, centroid and loops, as add_sketch answers them) and curves as add_sketch answers them (id, type, from and to, center and radius in sketch mm) with their reference { kind: 'sketchEntity', id: '<sketch id>/<curve id>' } (a revolve's axis takes one; an extrude's side face of curve <c> is side:<c>); a Mesh to Solid gives its meshToSolid report (faces, planes, cylinders, cones, spheres, tori, unfit { regions, triangles, fraction }, suggestedTolerance?, tolerance? (the fitting tolerance used in mm; absent for faceted), auto? (the tolerance was picked from the mesh), rebuild? (exact or hybrid: hybrid keeps what fits nothing as facets), facets).",
+      "One feature: its type, name, status and inputs as the API's plain values (what add_feature and edit_feature take); a sketch lists its plane, frame (world mm), profiles, regions (each profile's area, box, centroid and loops, as add_sketch answers them) and curves as add_sketch answers them (id, type, from and to, center and radius in sketch mm) with their reference { kind: 'sketchEntity', id: '<sketch id>/<curve id>' } (a revolve's axis takes one; an extrude's side face of curve <c> is side:<c>), dimensions [{ id, parameter? (its model parameter, e.g. d3), expression, value (mm or degrees), driven?, on (the curve ids it measures) }] and freedom as add_sketch answers it (left out while the person has a sketch open; edit_sketch changes a sketch); a Mesh to Solid gives its meshToSolid report (faces, planes, cylinders, cones, spheres, tori, unfit { regions, triangles, fraction }, suggestedTolerance?, tolerance? (the fitting tolerance used in mm; absent for faceted), auto? (the tolerance was picked from the mesh), rebuild? (exact or hybrid: hybrid keeps what fits nothing as facets), facets).",
     input: z.object({ id: id('The feature id.') }),
   },
   get_bodies: {
@@ -287,6 +316,43 @@ export const TOOL_SCHEMAS = {
         .optional()
         .describe(
           'The bodies to check against each other (references), hidden ones included; all visible bodies when left out.',
+        ),
+    }),
+  },
+  get_topology: {
+    description:
+      "A body's faces by persistent name, the names measure and the fillet and chamfer inputs take: { body, counts: { faces, edges, vertices }, faces: [{ name, kind: 'face', surface ('plane', 'cylinder', 'cone', 'sphere', 'torus', 'revolution', 'other'), area (mm²), centroid, bbox ({ min, max }), normal? (a plane's, out of the face), axis? ({ origin, direction }), center?, radius?, minorRadius?, halfAngle? }], edges? }. With edges: true each edge too: { name, kind: 'edge', length, curve ('line', 'circle', …), closed, start?, end?, direction?, center?, radius?, sweep?, faces: [face names], edgeBetween? }, edgeBetween being the two faces' names when the edge lies between exactly two (what a fillet's or chamfer's input takes as { edgeBetween: [f, f] }). A body with more than 2000 faces and edges asked for answers { body, counts, over: true, limit }: ask again without edges, or measure a named face. Mm, at the timeline marker. Changes nothing.",
+    input: z.object({
+      body: name("The body: '<feature id>:<n>' (get_bodies), or a feature id that made one."),
+      edges: z
+        .boolean()
+        .optional()
+        .describe(
+          'Also list the edges, each with the faces it lies between (default: faces only).',
+        ),
+    }),
+  },
+  measure: {
+    description:
+      "Measures one or two things in the model at the timeline marker, by name, in mm: items: [{ body, face? | edge? | edgeBetween? | vertex? }], a body alone being the body itself. The names come from get_topology (a body's faces and edges), get_feature and list_annotations. Answers { items: [{ body, face?, edge?, vertex?, kind, … the measure as get_topology gives it (a body: volume, area, centroid, bbox) }], bbox? (around them all), pair? } and, for two items, pair: { distance (the smallest, mm), from, to (the closest points, on the first and second item), angle? (degrees, where both have a direction: planes, lines, axes), centers? ({ distance, from, to } between circle or sphere centres and axes, where it differs) }. Two faces give the width or gap between them (two opposite sides of a box: distance = its size, angle 0), two bodies the clearance between them (0 when they touch). A name the body doesn't have is refused with its input path. A free point in space can't be a target. Changes nothing.",
+    input: z.object({
+      items: z
+        .array(
+          z.object({
+            body: name("The body: '<feature id>:<n>' (get_bodies), or a feature id that made one."),
+            face: z.string().min(1).optional().describe("A face's persistent name."),
+            edge: z.string().min(1).optional().describe("An edge's persistent name."),
+            edgeBetween: z
+              .tuple([z.string().min(1), z.string().min(1)])
+              .optional()
+              .describe('The edge between two faces, by their persistent names.'),
+            vertex: z.string().min(1).optional().describe("A vertex's persistent name."),
+          }),
+        )
+        .min(1, 'Give one or two things to measure.')
+        .max(2, 'Give one or two things to measure: a pair has a distance, three have none.')
+        .describe(
+          'One or two things to measure: with two, how far apart they are and at what angle. At most one of face, edge, edgeBetween, vertex per item; none measures the body.',
         ),
     }),
   },
@@ -564,7 +630,7 @@ export const TOOL_SCHEMAS = {
   },
   add_sketch: {
     description:
-      "Adds a sketch on a plane with the shapes given and answers its id, its profiles (the references an extrude's profiles take) and regions: per profile, in the same order, { profile, area (mm²), box and centroid (sketch mm), outer and holes (curve ids), shapes (indices of the shapes bounding it) }, to tell a ring from the hole inside it, and frame: { origin, xDir, yDir, normal } in world mm, where sketch x and y go (a one-side extrude goes along normal), and curves: every line, circle and arc drawn as { id, type, ref, shape (index of the input shape), from and to (sketch mm), center and radius, construction? }. Plane: 'xy', 'xz', 'yz', a construction plane { kind: 'plane', id: '<feature id>' } or a planar face reference. One undo step. At the timeline marker, or right after (after) or before (before) a feature given by id.",
+      "Adds a sketch on a plane with the shapes given and answers its id, its profiles (the references an extrude's profiles take) and regions: per profile, in the same order, { profile, area (mm²), box and centroid (sketch mm), outer and holes (curve ids), shapes (indices of the shapes bounding it) }, to tell a ring from the hole inside it, and frame: { origin, xDir, yDir, normal } in world mm, where sketch x and y go (a one-side extrude goes along normal), and curves: every line, circle and arc drawn as { id, type, ref, shape (index of the input shape), from and to (sketch mm), center and radius, construction? }, and freedom { dof, free?, over? }: dof 0 means every size and position follows its dimensions; plain numbers leave the curves in free (ids), expressions pin them. Plane: 'xy', 'xz', 'yz', a construction plane { kind: 'plane', id: '<feature id>' } or a planar face reference. One undo step. At the timeline marker, or right after (after) or before (before) a feature given by id.",
     input: z.object({
       plane: z
         .union([z.enum(['xy', 'xz', 'yz']), geomRef])
@@ -577,6 +643,31 @@ export const TOOL_SCHEMAS = {
         .describe('What to draw: objects whose `shape` names the kind (rectangle, circle, …).'),
       name: z.string().optional().describe('A name for the sketch.'),
       ...placement,
+    }),
+  },
+  edit_sketch: {
+    description:
+      "Changes a sketch in one undo step, in this order: remove (curves and dimensions by id, as get_feature lists them; a curve takes its points, constraints and dimensions with it), set (an existing curve's from, to, center or radius, plain sketch mm; curves keep their ids, so what is built on them stays), dimensions (a dimension's new expression, e.g. '55 mm' or 'width / 2'), add (shapes as add_sketch takes them, numbered from 0). The sketch is solved after each part; a refusal anywhere changes nothing. Answers { id, name, curves (shape: the index into add for new ones), dimensions, profiles, regions, freedom, unmet? (indices into set whose values the solve didn't keep) }. freedom { dof, free?, over? }: dof 0 means every size and position follows its dimensions; plain numbers leave the curves in free, and redrawing them with expressions (remove, then add) pins them.",
+    input: z.object({
+      id: id('The sketch feature id.'),
+      remove: z
+        .array(z.string().min(1))
+        .optional()
+        .describe('Ids of curves and dimensions to delete.'),
+      set: z.array(sketchSet).optional().describe('Existing curves moved.'),
+      dimensions: z
+        .array(
+          z.object({
+            id: id("The dimension's id (get_feature's dimensions[].id)."),
+            expression: expr('Its new value'),
+          }),
+        )
+        .optional()
+        .describe("Existing dimensions' new expressions."),
+      add: z
+        .array(shape)
+        .optional()
+        .describe('Shapes to draw into the sketch, as add_sketch takes them.'),
     }),
   },
   add_feature: {
@@ -712,6 +803,7 @@ export const CHANGE_TOOLS: ReadonlySet<ToolName> = new Set([
   'rename_parameter',
   'apply_configuration',
   'add_sketch',
+  'edit_sketch',
   'add_feature',
   'edit_feature',
   'move_feature',

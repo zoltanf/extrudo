@@ -492,6 +492,24 @@ export interface FeatureStatus {
    * it found, each removed or not. Absent for every other feature and when it failed.
    */
   simplify?: SimplifyReport;
+  /**
+   * The edges a failed fillet or chamfer blames, or the ones its warning left
+   * out (ADR-0171's slice 2 amendment), by persistent name: what an agent
+   * reads where a person reads "Edge 13" in `message`. The edge the message
+   * names comes first. Absent when there are none.
+   */
+  edges?: BlamedEdge[];
+}
+
+/** An edge a feature's status blames (`FeatureStatus.edges`, ADR-0171). */
+export interface BlamedEdge {
+  body: BodyId;
+  /** The edge's persistent name in the body the feature read (ADR-0005). */
+  name: string;
+  /** The persistent names of the faces it lies between. */
+  faces: string[];
+  /** Its midpoint, world mm. */
+  at: [number, number, number];
 }
 
 /** What a Script feature's run did (`FeatureStatus.script`, ADR-0070). */

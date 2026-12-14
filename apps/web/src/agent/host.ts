@@ -10,11 +10,14 @@ import type {
   BodyId,
   Command,
   DocumentStore,
+  FeatureId,
   GeomRef,
   ModelStore,
   SessionStore,
+  SketchData,
 } from '@extrudo/core';
-import type { SheetModelKernel } from '@extrudo/kernel';
+import type { BodyTopology, Inspection, NamedTarget, SheetModelKernel } from '@extrudo/kernel';
+import type { SketchStatus } from '@extrudo/sketch/inference';
 import { createStore } from 'zustand/vanilla';
 import type { OpenSketch } from '../annotations/anchor';
 import type { AgentExportFormat } from '../platform/agent';
@@ -69,6 +72,15 @@ export interface AgentSheetKernel extends SheetModelKernel, SheetViewsKernel {
   ): Promise<GeomRef | undefined>;
 }
 
+/** A sketch solved with the shell's solver, nothing stored (ADR-0171 slice 3). */
+export interface AgentSketchSolve {
+  ok: boolean;
+  /** Where the solve puts what it moved, as `setSketchGeometry` takes it. */
+  points: Record<string, { x: number; y: number }>;
+  radii: Record<string, number>;
+  status: SketchStatus;
+}
+
 export interface AgentHost {
   /** The open design's project id. */
   readonly designId: string;
@@ -79,10 +91,24 @@ export interface AgentHost {
   apply(commands: readonly Command<unknown>[]): void;
   /** Resolves once a change can be applied with its sketches solved (the solver is in). */
   ready(): Promise<void>;
+  /**
+   * Solves `data` (default: the stored sketch) with the document's dimension values and
+   * changes nothing. Undefined while the solver isn't in, and while the person has a sketch
+   * open for editing (the shell's solver is that sketch's) (ADR-0171 slice 3).
+   */
+  solveSketch(feature: FeatureId, data?: SketchData): AgentSketchSolve | undefined;
   /** The bodies at the marker with their measures (the kernel's, as Print Info's). */
   bodies(): Promise<AgentBody[]>;
   /** The pairs of these bodies (at the marker) that share volume; touching ones aren't. */
   interference(bodies: readonly string[]): Promise<AgentInterference[]>;
+  /**
+   * Measures bodies, faces, edges and vertices given by persistent name, at the marker
+   * (ADR-0171 slice 2): the kernel's `Inspection`. Rejects with the kernel's message when a
+   * body or a name isn't there.
+   */
+  measure(targets: readonly NamedTarget[]): Promise<Inspection>;
+  /** A body's faces, and with `edges` its edges, by persistent name with their measures. */
+  topology(body: BodyId, options?: { edges?: boolean }): Promise<BodyTopology>;
   /**
    * Where an annotation would be in the model at the marker (ADR-0126 §4): its
    * reference resolved, with the current name and fingerprint. Undefined while

@@ -991,3 +991,115 @@ describe('chamfer', { timeout: 120_000 }, () => {
     );
   });
 });
+
+describe('the edges a failure blames, by name (ADR-0171, slice 2)', { timeout: 120_000 }, () => {
+  /** The edges of a status, without the midpoints. */
+  const named = (st: FeatureStatus) =>
+    (st.edges ?? []).map((e) => ({ body: e.body, name: e.name, faces: [...e.faces].sort() }));
+
+  it('too large: the picked edge with its two faces and its midpoint; the message as before', async () => {
+    const { base, edge, ref } = await withFrontEdge();
+    const failed = await run(
+      testDocument([...base.features, chamfer('F', [{ edges: [ref], distance: '50 mm' }])]),
+    );
+    const st = status(failed, 'F');
+    expect(st.status).toBe('error');
+    expect(st.message).toMatch(/^Distance 50 mm is too large for edge \d+ \(max ≈ [\d.]+ mm\)\.$/);
+    expect(named(st)).toEqual([
+      { body: 'B:0', name: edge, faces: [cap, side(base.lines.bottom)].sort() },
+    ]);
+    // The front top edge runs along x at y = 0, z = 20: its middle.
+    const at = st.edges?.[0]?.at ?? [];
+    expect(at.map((v) => round(v, 6))).toEqual([20, 0, 20]);
+    const fine = await run(
+      testDocument([...base.features, chamfer('F', [{ edges: [ref], distance: '2 mm' }])]),
+    );
+    expect(status(fine, 'F')).toEqual({ status: 'ok' });
+  });
+
+  it('an edge no chamfer can take, failed or left out with a warning', async () => {
+    const base = block();
+    const corner = between(side(base.lines.left), side(base.lines.bottom));
+    const first = ok(await run(testDocument(base.features)));
+    const rounded = [
+      ...base.features,
+      {
+        ...testFeature('R', 'fillet'),
+        inputs: filletInputs([{ edges: [refTo(first, 'edge', corner)], radius: '5 mm' }]),
+      },
+    ];
+    const second = ok(await run(testDocument(rounded)));
+    const face = `fillet:R:from:(${corner})`;
+    const smoothName = between(face, side(base.lines.bottom));
+    const smooth = refTo(second, 'edge', smoothName);
+    const top = refTo(second, 'edge', between(cap, side(base.lines.bottom)));
+    const failed = await run(
+      testDocument([...rounded, chamfer('F', [{ edges: [smooth], distance: '2 mm' }])]),
+    );
+    const st = status(failed, 'F');
+    expect(st.status).toBe('error');
+    expect(st.message).toMatch(
+      /^Edge \d+ can't be chamfered: it isn't a sharp edge between two faces of the body\.$/,
+    );
+    expect(named(st)).toEqual([
+      { body: 'B:0', name: smoothName, faces: [face, side(base.lines.bottom)].sort() },
+    ]);
+    // With skipLostEdges the edge is left out and the warning names it.
+    const skipped = await run(
+      testDocument([
+        ...rounded,
+        {
+          ...chamfer('F', [{ edges: [top, smooth], distance: '2 mm' }]),
+          inputs: {
+            ...chamferInputs([{ edges: [top, smooth], distance: '2 mm' }]),
+            skipLostEdges: { kind: 'bool', value: true },
+          },
+        },
+      ]),
+    );
+    const warned = status(skipped, 'F');
+    expect(warned.status).toBe('warning');
+    expect(warned.message).toMatch(/^1 of 2 edges left out of the chamfer: Edge \d+ can't/);
+    expect(named(warned).map((e) => e.name)).toEqual([smoothName]);
+  });
+
+  it('one tangent chain with two settings: both picked edges, the first one named first', async () => {
+    const base = block();
+    const l = base.lines;
+    const corners = [
+      between(side(l.bottom), side(l.right)),
+      between(side(l.right), side(l.top)),
+      between(side(l.top), side(l.left)),
+      between(side(l.left), side(l.bottom)),
+    ];
+    const first = ok(await run(testDocument(base.features)));
+    const rounded = {
+      ...testFeature('R', 'fillet'),
+      inputs: filletInputs([
+        { edges: corners.map((name) => refTo(first, 'edge', name)), radius: '5 mm' },
+      ]),
+    };
+    const second = ok(await run(testDocument([...base.features, rounded])));
+    const a = refTo(second, 'edge', between(cap, side(l.bottom)));
+    const b = refTo(second, 'edge', between(cap, side(l.top)));
+    const result = await run(
+      testDocument([
+        ...base.features,
+        rounded,
+        chamfer('F', [
+          { edges: [a], distance: '1 mm' },
+          { edges: [b], distance: '2 mm' },
+        ]),
+      ]),
+    );
+    const st = status(result, 'F');
+    expect(st.status).toBe('error');
+    expect(st.message).toMatch(/one chain of tangent edges, so they take one setting/);
+    const names = named(st).map((e) => e.name);
+    expect(names).toContain(a.id);
+    expect(names).toContain(b.id);
+    expect([a.id, b.id]).toContain(names[0]);
+    // The whole chain around the cap: every edge between the cap and a side or a round.
+    expect(named(st).every((e) => e.faces.length === 2 && e.faces.includes(cap))).toBe(true);
+  });
+});

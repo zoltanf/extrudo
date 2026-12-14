@@ -7,7 +7,7 @@
  * the timeline, and undoes the parameter change. Then the round-two tools
  * (ADR-0171): parameters in groups, a feature put `before` another, moving
  * features and the marker, curves with their geometry, an export of named
- * bodies.
+ * bodies; and a sketch changed after it was drawn (`edit_sketch`, `freedom`).
  *
  *   node apps/desktop/scripts/mcp-client.mjs --url http://127.0.0.1:7474/mcp --token <hex>
  *   node apps/desktop/scripts/mcp-client.mjs --launch [--port 7491] [--keep]
@@ -120,6 +120,9 @@ async function run(url, token) {
     'rename_parameter',
     'move_feature',
     'move_marker',
+    'edit_sketch',
+    'measure',
+    'get_topology',
     'get_bodies',
     'list_annotations',
     'get_skill',
@@ -224,7 +227,43 @@ async function run(url, token) {
     'get_bodies shows the colour',
   );
   await roundTwo(client, plate);
+  await sketchEdits(client);
+  await measuring(client, plate);
   await client.close();
+}
+
+/** ADR-0171 slice 3: a sketch's freedom, and a dimension changed with edit_sketch. */
+async function sketchEdits(client) {
+  const sketch = (
+    await callJson(client, 'add_sketch', {
+      plane: 'xy',
+      shapes: [{ shape: 'rectangle', from: [300, 0], to: [330, 10], width: '30 mm' }],
+    })
+  ).result;
+  check(
+    sketch.freedom?.dof > 0 && sketch.freedom.free?.length === 4,
+    `add_sketch's freedom: dof ${sketch.freedom?.dof}, ${sketch.freedom?.free?.length} curves free`,
+  );
+  const extrude = await callJson(client, 'add_feature', {
+    type: 'extrude',
+    inputs: { profiles: sketch.profiles, distance: '5 mm' },
+  });
+  const body = `${extrude.result[0].id}:0`;
+  const volume = async () =>
+    (await callJson(client, 'get_bodies')).find((b) => b.id === body)?.volume ?? Number.NaN;
+  check(Math.abs((await volume()) - 1500) < 0.01, `the new body: ${await volume()} mm³`);
+  const { dimensions } = await callJson(client, 'get_feature', { id: sketch.id });
+  check(dimensions[0]?.expression === '30 mm', `get_feature lists ${dimensions[0]?.id}`);
+  const edited = await callJson(client, 'edit_sketch', {
+    id: sketch.id,
+    dimensions: [{ id: dimensions[0].id, expression: '45 mm' }],
+  });
+  check(edited.problems.length === 0, `${edited.done}`);
+  check(
+    edited.result.curves.map((c) => c.id).join() === sketch.curves.map((c) => c.id).join(),
+    'the curves keep their ids',
+  );
+  check(Math.abs((await volume()) - 2250) < 0.01, `after width = 45 mm: ${await volume()} mm³`);
 }
 
 /** ADR-0171: what an agent building a larger model needs. */
@@ -282,9 +321,46 @@ async function roundTwo(client, plate) {
   check(/^Exported .* as STL: /.test(exported), `export: ${exported.split('\n')[0]}`);
 }
 
+/** ADR-0171 slice 2: measuring by name. The plate is 40 × 20 × 5 mm. */
+async function measuring(client, plate) {
+  const topology = await callJson(client, 'get_topology', { body: plate, edges: true });
+  check(topology.counts.faces === 6 && topology.faces.length === 6, 'get_topology: six faces');
+  check(
+    topology.edges.length === 12 && topology.edges.every((e) => e.edgeBetween?.length === 2),
+    'get_topology: twelve edges, each between two faces',
+  );
+  const side = (x) => topology.faces.find((f) => f.normal?.[0] === x)?.name;
+  const width = await callJson(client, 'measure', {
+    items: [
+      { body: plate, face: side(1) },
+      { body: plate, face: side(-1) },
+    ],
+  });
+  check(
+    width.pair.distance === 40,
+    `measure: the two end faces are ${width.pair.distance} mm apart`,
+  );
+  const length = await callJson(client, 'measure', {
+    items: [{ body: plate, edgeBetween: topology.edges[0].edgeBetween }],
+  });
+  check(
+    length.items[0].length > 0,
+    `measure: an edge by its two faces is ${length.items[0].length} mm`,
+  );
+  const refused = await client.callTool({
+    name: 'measure',
+    arguments: { items: [{ body: plate, face: 'nope' }] },
+  });
+  check(
+    refused.isError && /^items\.0\.face: .*get_topology lists/.test(textOf(refused)),
+    `measure refuses an unknown face: ${textOf(refused)}`,
+  );
+}
+
 /**
  * `--examples`: runs every call of the skill's worked examples in order, with
- * `<Name id>` replaced by the id of the feature named Name, and fails on a tool
+ * `<Name id>` replaced by the id of the feature named Name (`<Name curve n>` and
+ * `<Name dimension n>` by a sketch's n-th curve or dimension), and fails on a tool
  * error or a feature left in error.
  */
 async function runExamples(url, token) {
@@ -298,13 +374,23 @@ async function runExamples(url, token) {
   const client = await connect(url, token);
   for (const { tool, args } of calls) {
     let resolved = JSON.stringify(args);
-    if (resolved.includes(' id>')) {
+    if (/ (id|curve \d+|dimension \d+)>/.test(resolved)) {
       const { timeline } = await callJson(client, 'get_design');
-      resolved = resolved.replace(/<([^<>]+) id>/g, (_, name) => {
+      const named = (name) => {
         const found = timeline.find((f) => f.name === name);
         if (!found) throw new Error(`No feature named ${name}.`);
         return found.id;
-      });
+      };
+      resolved = resolved.replace(/<([^<>]+) id>/g, (_, name) => named(name));
+      // `<Name curve n>`, `<Name dimension n>`: the n-th that get_feature lists.
+      for (const [whole, name, kind, n] of [
+        ...resolved.matchAll(/<([^<>]+) (curve|dimension) (\d+)>/g),
+      ]) {
+        const sketch = await callJson(client, 'get_feature', { id: named(name) });
+        const id = (kind === 'curve' ? sketch.curves : sketch.dimensions)[Number(n)]?.id;
+        if (!id) throw new Error(`${name} has no ${kind} ${n}.`);
+        resolved = resolved.replace(whole, id);
+      }
     }
     const result = await client.callTool({ name: tool, arguments: JSON.parse(resolved) });
     if (result.isError) throw new Error(`${tool} failed: ${textOf(result)}`);

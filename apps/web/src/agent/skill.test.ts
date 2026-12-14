@@ -1,4 +1,5 @@
 import { FEATURE_TYPES } from '@extrudo/api';
+import { readSketch } from '@extrudo/core';
 import { describe, expect, it } from 'vitest';
 import type { AgentReply } from '../platform/agent';
 import { TOOL_NAMES, TOOL_SCHEMAS, type ToolName } from './schemas';
@@ -19,9 +20,14 @@ interface Call {
   args: Record<string, unknown>;
 }
 
-/** Every `{ "tool": …, "args": … }` line of the JSON blocks in a page. */
-function calls(text: string): Call[] {
-  const blocks = [...text.matchAll(/```json\n([\s\S]*?)```/g)].map((m) => m[1] ?? '');
+/**
+ * Every `{ "tool": …, "args": … }` line of the `json` blocks in a page (the tests run them),
+ * or of its `jsonc` blocks (shown only: they need a model the tests don't compute).
+ */
+function calls(text: string, lang: 'json' | 'jsonc' = 'json'): Call[] {
+  const blocks = [...text.matchAll(new RegExp(`\`\`\`${lang}\\n([\\s\\S]*?)\`\`\``, 'g'))].map(
+    (m) => m[1] ?? '',
+  );
   return blocks.flatMap((block) =>
     block
       .split('\n')
@@ -58,20 +64,57 @@ describe('the shipped skill (ADR-0087 §7)', () => {
     }
   });
 
+  it('gives the examples that are only shown valid input too', () => {
+    const shown = calls(file('references/examples.md'), 'jsonc');
+    expect(shown.length).toBeGreaterThan(2);
+    for (const call of shown) {
+      expect(TOOL_NAMES, call.tool).toContain(call.tool);
+      // `<…>` placeholders stand for ids and names an earlier answer gives.
+      const parsed = TOOL_SCHEMAS[call.tool as ToolName].input.safeParse(call.args);
+      expect(parsed.success, JSON.stringify(call)).toBe(true);
+    }
+  });
+
   it('runs both worked examples through the tools without an error', async () => {
     const ctx = fakeContext(undefined);
     const textOf = (reply: AgentReply) => (reply.result.content[0] as { text: string }).text;
     for (const call of calls(file('references/examples.md'))) {
       const host = ctx.current();
       const doc = host?.store.getState().doc;
-      // `<Name id>`: the id of the feature named Name, as the example says.
+      const named = (name: string) => {
+        const found = doc?.features.find((f) => f.name === name);
+        if (!found) throw new Error(`No feature named ${name} for ${JSON.stringify(call)}`);
+        return found;
+      };
+      // `<Name id>`: the id of the feature named Name, as the example says; `<Name curve n>`
+      // and `<Name dimension n>`: the n-th curve or dimension get_feature lists for a sketch.
       const args = JSON.parse(
-        JSON.stringify(call.args).replace(/<([^<>]+) id>/g, (_, name: string) => {
-          const found = doc?.features.find((f) => f.name === name);
-          if (!found) throw new Error(`No feature named ${name} for ${JSON.stringify(call)}`);
-          return found.id;
-        }),
+        JSON.stringify(call.args)
+          .replace(/<([^<>]+) id>/g, (_, name: string) => named(name).id)
+          .replace(/<([^<>]+) (curve|dimension) (\d+)>/g, (_, name: string, kind, n) => {
+            const data = readSketch(named(name))?.data;
+            const ids = !data
+              ? []
+              : kind === 'curve'
+                ? Object.entries(data.entities)
+                    .filter(([, e]) => e.type !== 'point')
+                    .map(([id]) => id)
+                : Object.keys(data.dimensions);
+            const id = ids[Number(n)];
+            if (!id) throw new Error(`${name} has no ${kind} ${n} for ${JSON.stringify(call)}`);
+            return id;
+          }),
       );
+      // No solver here: one that keeps every move, so edit_sketch's set runs (it never
+      // stores unsolved moves).
+      if (host) {
+        host.solveSketch = () => ({
+          ok: true,
+          points: {},
+          radii: {},
+          status: { dof: 0, entities: {}, over: [] },
+        });
+      }
       const reply = await runTool(call.tool, args, ctx);
       expect(reply.result.isError, `${call.tool}: ${textOf(reply)}`).toBeUndefined();
     }

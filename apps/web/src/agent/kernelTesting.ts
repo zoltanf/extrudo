@@ -7,13 +7,20 @@
  * dimension moves the geometry). Test-only: it loads OCCT and planegcs.
  */
 import type { BodyId, Command, ExtrudoDocument, FeatureId, SketchReport } from '@extrudo/core';
-import { isConstructionType, setSketchGeometry } from '@extrudo/core';
+import { CommandError, isConstructionType, setSketchGeometry } from '@extrudo/core';
 import { interferences, Kernel } from '@extrudo/kernel';
-import { kernelFeatures, loadOcct, RecomputeEngine } from '@extrudo/kernel/node';
+import {
+  bodyTopology,
+  inspectShapes,
+  kernelFeatures,
+  loadOcct,
+  RecomputeEngine,
+} from '@extrudo/kernel/node';
 import { loadPlanegcs, SketchSolver } from '@extrudo/sketch';
-import { settleSketches } from '@extrudo/sketch/inference';
+import { SketchSettleError, settleSketches } from '@extrudo/sketch/inference';
 import { bodyEntries } from '../shell/bodies';
 import type { AgentBody, AgentSheetKernel } from './host';
+import { solveSketchWith } from './sketchSolve';
 import { fakeHost } from './testing';
 
 let shared: Promise<Kernel> | undefined;
@@ -34,16 +41,27 @@ export async function kernelHost(doc: ExtrudoDocument, designId = doc.id) {
   host.apply = (commands: readonly Command<unknown>[]) => {
     const before = store.getState().doc;
     store.getState().beginTransaction(commands[0]?.label ?? '');
-    for (const command of commands) store.getState().dispatch(command);
-    for (const { feature, points, radii } of settleSketches({
-      solver,
-      before,
-      after: store.getState().doc,
-    })) {
-      store.getState().dispatch(setSketchGeometry({ feature, points, radii }));
+    try {
+      for (const command of commands) store.getState().dispatch(command);
+      let changes: ReturnType<typeof settleSketches>;
+      try {
+        changes = settleSketches({ solver, before, after: store.getState().doc });
+      } catch (error) {
+        // The shell's host turns a sketch that can't take the change into a refusal.
+        if (error instanceof SketchSettleError) throw new CommandError(error.message);
+        throw error;
+      }
+      for (const { feature, points, radii } of changes) {
+        store.getState().dispatch(setSketchGeometry({ feature, points, radii }));
+      }
+      store.getState().commitTransaction();
+    } catch (error) {
+      store.getState().cancelTransaction();
+      throw error;
     }
-    store.getState().commitTransaction();
   };
+  host.solveSketch = (feature, data) =>
+    solveSketchWith(solver, store.getState().doc, feature, data);
 
   // What the last finished recompute made of each body, as `Recomputer.bodyVersions`.
   let versions: Record<BodyId, string> = {};
@@ -118,6 +136,24 @@ export async function kernelHost(doc: ExtrudoDocument, designId = doc.id) {
         return { id: id as BodyId, shape };
       }),
     );
+
+  // Measuring by name, as `KernelService.inspectNamed` and `topology` do on the engine's bodies.
+  host.measure = async (targets) =>
+    inspectShapes(
+      kernel,
+      targets.map((target) => {
+        const { shape } = engine.namedBody(target.body);
+        const index =
+          target.kind === 'body' ? 0 : engine.indexOfName(target.body, target.kind, target.name);
+        return { body: shape, target: { kind: target.kind, body: target.body, index } };
+      }),
+    );
+  host.topology = async (body, options = {}) => {
+    const { shape, names, description } = engine.namedBody(body);
+    return bodyTopology(kernel, body, shape, names, description, {
+      ...(options.edges && { edges: true }),
+    });
+  };
 
   // The sheet tools' kernel: the engine's sheet calls, as the app's `Recomputer` answers them.
   const sheetKernel: AgentSheetKernel = {

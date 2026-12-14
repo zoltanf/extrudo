@@ -52,7 +52,7 @@ No inputs.
 
 ## `get_feature`
 
-One feature: its type, name, status and inputs as the API's plain values (what add_feature and edit_feature take); a sketch lists its plane, frame (world mm), profiles, regions (each profile's area, box, centroid and loops, as add_sketch answers them) and curves as add_sketch answers them (id, type, from and to, center and radius in sketch mm) with their reference { kind: 'sketchEntity', id: '<sketch id>/<curve id>' } (a revolve's axis takes one; an extrude's side face of curve <c> is side:<c>); a Mesh to Solid gives its meshToSolid report (faces, planes, cylinders, cones, spheres, tori, unfit { regions, triangles, fraction }, suggestedTolerance?, tolerance? (the fitting tolerance used in mm; absent for faceted), auto? (the tolerance was picked from the mesh), rebuild? (exact or hybrid: hybrid keeps what fits nothing as facets), facets).
+One feature: its type, name, status and inputs as the API's plain values (what add_feature and edit_feature take); a sketch lists its plane, frame (world mm), profiles, regions (each profile's area, box, centroid and loops, as add_sketch answers them) and curves as add_sketch answers them (id, type, from and to, center and radius in sketch mm) with their reference { kind: 'sketchEntity', id: '<sketch id>/<curve id>' } (a revolve's axis takes one; an extrude's side face of curve <c> is side:<c>), dimensions [{ id, parameter? (its model parameter, e.g. d3), expression, value (mm or degrees), driven?, on (the curve ids it measures) }] and freedom as add_sketch answers it (left out while the person has a sketch open; edit_sketch changes a sketch); a Mesh to Solid gives its meshToSolid report (faces, planes, cylinders, cones, spheres, tori, unfit { regions, triangles, fraction }, suggestedTolerance?, tolerance? (the fitting tolerance used in mm; absent for faceted), auto? (the tolerance was picked from the mesh), rebuild? (exact or hybrid: hybrid keeps what fits nothing as facets), facets).
 
 | Input | Type | Required | What it is |
 | --- | --- | --- | --- |
@@ -71,6 +71,23 @@ Finds bodies that overlap: { checked: [body ids], hidden?: [ids left out because
 | Input | Type | Required | What it is |
 | --- | --- | --- | --- |
 | `bodies` | `({ kind: string, id: string })[]` | no | The bodies to check against each other (references), hidden ones included; all visible bodies when left out. |
+
+## `get_topology`
+
+A body's faces by persistent name, the names measure and the fillet and chamfer inputs take: { body, counts: { faces, edges, vertices }, faces: [{ name, kind: 'face', surface ('plane', 'cylinder', 'cone', 'sphere', 'torus', 'revolution', 'other'), area (mm²), centroid, bbox ({ min, max }), normal? (a plane's, out of the face), axis? ({ origin, direction }), center?, radius?, minorRadius?, halfAngle? }], edges? }. With edges: true each edge too: { name, kind: 'edge', length, curve ('line', 'circle', …), closed, start?, end?, direction?, center?, radius?, sweep?, faces: [face names], edgeBetween? }, edgeBetween being the two faces' names when the edge lies between exactly two (what a fillet's or chamfer's input takes as { edgeBetween: [f, f] }). A body with more than 2000 faces and edges asked for answers { body, counts, over: true, limit }: ask again without edges, or measure a named face. Mm, at the timeline marker. Changes nothing.
+
+| Input | Type | Required | What it is |
+| --- | --- | --- | --- |
+| `body` | `string` | yes | The body: '<feature id>:<n>' (get_bodies), or a feature id that made one. |
+| `edges` | `boolean` | no | Also list the edges, each with the faces it lies between (default: faces only). |
+
+## `measure`
+
+Measures one or two things in the model at the timeline marker, by name, in mm: items: [{ body, face? | edge? | edgeBetween? | vertex? }], a body alone being the body itself. The names come from get_topology (a body's faces and edges), get_feature and list_annotations. Answers { items: [{ body, face?, edge?, vertex?, kind, … the measure as get_topology gives it (a body: volume, area, centroid, bbox) }], bbox? (around them all), pair? } and, for two items, pair: { distance (the smallest, mm), from, to (the closest points, on the first and second item), angle? (degrees, where both have a direction: planes, lines, axes), centers? ({ distance, from, to } between circle or sphere centres and axes, where it differs) }. Two faces give the width or gap between them (two opposite sides of a box: distance = its size, angle 0), two bodies the clearance between them (0 when they touch). A name the body doesn't have is refused with its input path. A free point in space can't be a target. Changes nothing.
+
+| Input | Type | Required | What it is |
+| --- | --- | --- | --- |
+| `items` | `({ body: string, face?: string, edge?: string, edgeBetween?: [string, string], vertex?: string })[]` | yes | One or two things to measure: with two, how far apart they are and at what angle. At most one of face, edge, edgeBetween, vertex per item; none measures the body. |
 
 ## `get_selection`
 
@@ -249,7 +266,7 @@ Applies a configuration (by id or name): its parameters take the configuration's
 
 **Changes the design.**
 
-Adds a sketch on a plane with the shapes given and answers its id, its profiles (the references an extrude's profiles take) and regions: per profile, in the same order, { profile, area (mm²), box and centroid (sketch mm), outer and holes (curve ids), shapes (indices of the shapes bounding it) }, to tell a ring from the hole inside it, and frame: { origin, xDir, yDir, normal } in world mm, where sketch x and y go (a one-side extrude goes along normal), and curves: every line, circle and arc drawn as { id, type, ref, shape (index of the input shape), from and to (sketch mm), center and radius, construction? }. Plane: 'xy', 'xz', 'yz', a construction plane { kind: 'plane', id: '<feature id>' } or a planar face reference. One undo step. At the timeline marker, or right after (after) or before (before) a feature given by id.
+Adds a sketch on a plane with the shapes given and answers its id, its profiles (the references an extrude's profiles take) and regions: per profile, in the same order, { profile, area (mm²), box and centroid (sketch mm), outer and holes (curve ids), shapes (indices of the shapes bounding it) }, to tell a ring from the hole inside it, and frame: { origin, xDir, yDir, normal } in world mm, where sketch x and y go (a one-side extrude goes along normal), and curves: every line, circle and arc drawn as { id, type, ref, shape (index of the input shape), from and to (sketch mm), center and radius, construction? }, and freedom { dof, free?, over? }: dof 0 means every size and position follows its dimensions; plain numbers leave the curves in free (ids), expressions pin them. Plane: 'xy', 'xz', 'yz', a construction plane { kind: 'plane', id: '<feature id>' } or a planar face reference. One undo step. At the timeline marker, or right after (after) or before (before) a feature given by id.
 
 | Input | Type | Required | What it is |
 | --- | --- | --- | --- |
@@ -266,8 +283,22 @@ Each shape is an object whose `shape` names its kind, with that kind's fields:
 - `{ "shape": "circle", "center": [number | string, number | string], "diameter": string | number }` — A circle with a diameter dimension.
 - `{ "shape": "line", "from": [number | string, number | string], "to": [number | string, number | string] }` — A line.
 - `{ "shape": "polyline", "points": ([number | string, number | string])[], "closed"?: boolean }` — Lines joined end to end; closed joins the last point to the first.
-- `{ "shape": "arc", "start": [number | string, number | string], "end": [number | string, number | string], "through": [number | string, number | string] }` — An arc from start to end through a third point, on its side; through only places it (no dimension is kept for it).
+- `{ "shape": "arc", "start": [number | string, number | string], "end": [number | string, number | string], "through": [number | string, number | string], "radius"?: string | number }` — An arc from start to end through a third point, on its side; through only places it (no dimension is kept for it). radius keeps its radius as a dimension.
 - `{ "shape": "slot", "from": [number | string, number | string], "to": [number | string, number | string], "width": string | number }` — A slot between two centres; an expression width is kept as a dimension.
+
+## `edit_sketch`
+
+**Changes the design.**
+
+Changes a sketch in one undo step, in this order: remove (curves and dimensions by id, as get_feature lists them; a curve takes its points, constraints and dimensions with it), set (an existing curve's from, to, center or radius, plain sketch mm; curves keep their ids, so what is built on them stays), dimensions (a dimension's new expression, e.g. '55 mm' or 'width / 2'), add (shapes as add_sketch takes them, numbered from 0). The sketch is solved after each part; a refusal anywhere changes nothing. Answers { id, name, curves (shape: the index into add for new ones), dimensions, profiles, regions, freedom, unmet? (indices into set whose values the solve didn't keep) }. freedom { dof, free?, over? }: dof 0 means every size and position follows its dimensions; plain numbers leave the curves in free, and redrawing them with expressions (remove, then add) pins them.
+
+| Input | Type | Required | What it is |
+| --- | --- | --- | --- |
+| `id` | `string` | yes | The sketch feature id. |
+| `remove` | `string[]` | no | Ids of curves and dimensions to delete. |
+| `set` | `({ curve: string, from?: [number, number], to?: [number, number], center?: [number, number], radius?: number })[]` | no | Existing curves moved. |
+| `dimensions` | `({ id: string, expression: string \| number })[]` | no | Existing dimensions' new expressions. |
+| `add` | `({ shape: "rectangle", from: [number \| string, number \| string], to: [number \| string, number \| string], width?: string \| number, height?: string \| number } \| { shape: "centeredRectangle", center: [number \| string, number \| string], corner: [number \| string, number \| string], width?: string \| number, height?: string \| number } \| { shape: "circle", center: [number \| string, number \| string], diameter: string \| number } \| { shape: "line", from: [number \| string, number \| string], to: [number \| string, number \| string] } \| { shape: "polyline", points: ([number \| string, number \| string])[], closed?: boolean } \| { shape: "arc", start: [number \| string, number \| string], end: [number \| string, number \| string], through: [number \| string, number \| string], radius?: string \| number } \| { shape: "slot", from: [number \| string, number \| string], to: [number \| string, number \| string], width: string \| number })[]` | no | Shapes to draw into the sketch, as add_sketch takes them. |
 
 ## `add_feature`
 

@@ -15,7 +15,14 @@ import type { ScadCompiler, ScadParametersResult } from '@extrudo/openscad';
 import { kernelFeatures } from './features';
 import type { SmoothFaces } from './features/offset-face';
 import type { SmoothKind, SubShapeKind } from './history';
-import { type Inspection, type InspectTarget, inspectShapes } from './inspect';
+import {
+  type BodyTopology,
+  bodyTopology,
+  type Inspection,
+  type InspectTarget,
+  inspectShapes,
+  type NamedTarget,
+} from './inspect';
 import { type Interference, interferences } from './interference';
 import { checkJoint, type JointCheck, type JointCheckRequest } from './joints/check';
 import {
@@ -286,6 +293,22 @@ export interface KernelApi {
    * longer in the model.
    */
   inspect(targets: readonly InspectTarget[]): Promise<Inspection>;
+  /**
+   * Measures as `inspect` does, each target a body or a face, edge or vertex
+   * of one by its persistent name (ADR-0171's slice 2 amendment): names are
+   * read with the body's naming table at the marker, as `reference` reads
+   * them. Two bodies give the clearance between them. Rejects with a
+   * `KernelError` that says which when a body or a name isn't in the model.
+   */
+  inspectNamed(targets: readonly NamedTarget[]): Promise<Inspection>;
+  /**
+   * A body's faces, and with `edges` its edges, of the last finished
+   * recompute, each with its persistent name and its measure; an edge also
+   * names the faces it lies between (ADR-0171's slice 2 amendment). Past
+   * 2000 faces and edges asked for, the counts only (`over`, `limit`). A
+   * mesh body has one face. Rejects when the model has no such body.
+   */
+  topology(body: BodyId, options?: { edges?: boolean }): Promise<BodyTopology>;
   /**
    * The pairs of the given bodies of the last finished recompute that share
    * volume, with that volume and its box (#89); touching pairs aren't listed.
@@ -731,6 +754,30 @@ export class KernelService implements KernelApi {
         targets.map((target) => ({ body: this.#bodyShape(target.body, 'measure'), target })),
       ),
     );
+  }
+
+  inspectNamed(targets: readonly NamedTarget[]): Promise<Inspection> {
+    return this.#run((kernel) => {
+      const engine = this.#engineOf();
+      return inspectShapes(
+        kernel,
+        targets.map((target) => {
+          const { shape } = engine.namedBody(target.body);
+          const index =
+            target.kind === 'body' ? 0 : engine.indexOfName(target.body, target.kind, target.name);
+          return { body: shape, target: { kind: target.kind, body: target.body, index } };
+        }),
+      );
+    });
+  }
+
+  topology(body: BodyId, options: { edges?: boolean } = {}): Promise<BodyTopology> {
+    return this.#run((kernel) => {
+      const { shape, names, description } = this.#engineOf().namedBody(body);
+      return bodyTopology(kernel, body, shape, names, description, {
+        ...(options.edges && { edges: true }),
+      });
+    });
   }
 
   interference(bodies: readonly BodyId[]): Promise<Interference[]> {

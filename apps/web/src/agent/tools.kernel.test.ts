@@ -621,4 +621,405 @@ describe('the agent tools on the real kernel', { timeout: 60_000 }, () => {
     expect(centred.filter((c) => c.construction)).toHaveLength(2);
     dispose();
   });
+
+  describe('measuring by name (ADR-0171 slice 2)', () => {
+    type Call = (name: string, args?: Record<string, unknown>) => Promise<AgentReply>;
+    type Face = { name: string; surface: string; normal?: number[]; radius?: number };
+    type Edge = { name: string; length: number; faces?: string[]; edgeBetween?: string[] };
+
+    const box = async (call: Call, inputs: Record<string, unknown> = {}) =>
+      `${jsonOf(await call('add_feature', { type: 'box', inputs: { length: '40 mm', width: '30 mm', height: '10 mm', ...inputs } })).result[0].id}:0`;
+
+    it('measures two opposite side faces: distance 40, angle 0 (planes are undirected)', async () => {
+      const { call, dispose } = await open();
+      const body = await box(call);
+      const topology = jsonOf(await call('get_topology', { body }));
+      expect(topology.counts).toEqual({ faces: 6, edges: 12, vertices: 8 });
+      expect(topology.edges).toBeUndefined();
+      const x = (nx: number) =>
+        (topology.faces as Face[]).find((f) => f.normal?.[0] === nx)?.name as string;
+      const answer = jsonOf(
+        await call('measure', {
+          items: [
+            { body, face: x(1) },
+            { body, face: x(-1) },
+          ],
+        }),
+      );
+      expect(answer.items.map((i: { face: string }) => i.face)).toEqual([x(1), x(-1)]);
+      expect(answer.items[0]).toMatchObject({ body, kind: 'face', area: 300, surface: 'plane' });
+      expect(answer.pair.distance).toBe(40);
+      expect(answer.pair.angle).toBe(0);
+      // A name the body doesn't have: refused with the path, nothing else changes.
+      const refused = await call('measure', {
+        items: [
+          { body, face: x(1) },
+          { body, face: 'nope' },
+        ],
+      });
+      expect(refused.result.isError).toBe(true);
+      expect(textOf(refused)).toBe(
+        `items.1.face: ${body} has no face named nope. get_topology lists a body's face and edge names.`,
+      );
+      dispose();
+    });
+
+    it('measures the clearance between two bodies 0.1 mm apart', async () => {
+      const { call, dispose } = await open();
+      const a = await box(call);
+      // 40 mm long, centred on x = 0: the next one starts 0.1 mm past the first's end.
+      const b = await box(call, { x: '40.1 mm' });
+      const answer = jsonOf(await call('measure', { items: [{ body: a }, { body: b }] }));
+      expect(answer.items.map((i: { kind: string }) => i.kind)).toEqual(['body', 'body']);
+      expect(answer.pair.distance).toBe(0.1);
+      dispose();
+    });
+
+    it('lists a through hole as a cylinder face with radius 3', async () => {
+      const { call, dispose } = await open();
+      const body = await box(call);
+      const cut = jsonOf(
+        await call('add_feature', {
+          type: 'cylinder',
+          inputs: { diameter: '6 mm', height: '12 mm', operation: 'cut' },
+        }),
+      );
+      expect(cut.problems).toEqual([]);
+      const topology = jsonOf(await call('get_topology', { body }));
+      const cylinders = (topology.faces as Face[]).filter((f) => f.surface === 'cylinder');
+      expect(cylinders.map((f) => f.radius)).toEqual([3]);
+      dispose();
+    });
+
+    it('fillets an edge given as the edgeBetween that get_topology lists', async () => {
+      const { call, dispose } = await open();
+      const body = await box(call);
+      const topology = jsonOf(await call('get_topology', { body, edges: true }));
+      const edge = (topology.edges as Edge[]).find((e) => e.edgeBetween !== undefined) as Edge;
+      expect(edge.faces).toBeUndefined();
+      const filleted = jsonOf(
+        await call('add_feature', {
+          type: 'fillet',
+          inputs: { edges: { edgeBetween: edge.edgeBetween }, radius: '2 mm' },
+        }),
+      );
+      expect(filleted.problems).toEqual([]);
+      const [{ volume }] = jsonOf(await call('get_bodies'));
+      expect(volume).toBeCloseTo(12000 - (1 - Math.PI / 4) * 4 * edge.length, 2);
+      dispose();
+    });
+
+    it('a chamfer too large for its edge blames it by two face names that get_topology lists', async () => {
+      const { call, dispose } = await open();
+      const body = await box(call);
+      const before = jsonOf(await call('get_topology', { body, edges: true }));
+      const edges = before.edges as Edge[];
+      const picked = edges.find((e) => e.edgeBetween !== undefined) as Edge;
+      const failed = jsonOf(
+        await call('add_feature', {
+          type: 'chamfer',
+          inputs: { edges: { edgeBetween: picked.edgeBetween }, distance: '50 mm' },
+        }),
+      );
+      expect(failed.problems).toHaveLength(1);
+      const problem = failed.problems[0];
+      expect(problem.status).toBe('error');
+      expect(problem.message).toMatch(/too large/);
+      expect(problem.edges).toHaveLength(1);
+      const blamed = problem.edges[0];
+      expect(blamed.body).toBe(body);
+      expect(blamed.edge).toBe(picked.name);
+      expect([...blamed.edgeBetween].sort()).toEqual([...(picked.edgeBetween ?? [])].sort());
+      expect(edges.map((e) => e.name)).toContain(blamed.edge);
+      const faces = (before.faces as Face[]).map((f) => f.name);
+      for (const face of blamed.edgeBetween) expect(faces).toContain(face);
+      expect(blamed.at).toHaveLength(3);
+      // The same answer from get_design.
+      const entry = jsonOf(await call('get_design')).timeline.at(-1);
+      expect(entry.edges).toEqual(problem.edges);
+      dispose();
+    });
+  });
+});
+
+describe('editing a sketch on the real solver and kernel (ADR-0171 slice 3)', {
+  timeout: 60_000,
+}, () => {
+  type Curve = { id: string; type: string; from?: number[]; to?: number[]; shape?: number };
+  type Dimension = {
+    id: string;
+    parameter?: string;
+    expression: string;
+    value: number;
+    on: string[];
+  };
+  const sketchData = (
+    doc: { features: { id: string; inputs: Record<string, unknown> }[] },
+    id: string,
+  ) =>
+    (doc.features.find((f) => f.id === id)?.inputs.sketch as { sketch: unknown } | undefined)
+      ?.sketch;
+
+  it('says what is still free: plain numbers leave curves free, expressions pin them', async () => {
+    const { call, dispose } = await open();
+    const plain = jsonOf(
+      await call('add_sketch', {
+        plane: 'xy',
+        shapes: [{ shape: 'rectangle', from: [0, 0], to: [40, 20] }],
+      }),
+    ).result;
+    expect(plain.freedom.dof).toBeGreaterThan(0);
+    expect([...plain.freedom.free].sort()).toEqual(plain.curves.map((c: Curve) => c.id).sort());
+    await call('set_parameters', {
+      parameters: [
+        { name: 'x0', expression: '5 mm' },
+        { name: 'y0', expression: '2 mm' },
+        { name: 'w', expression: '40 mm' },
+        { name: 'h', expression: '20 mm' },
+      ],
+    });
+    const pinned = jsonOf(
+      await call('add_sketch', {
+        plane: 'xy',
+        shapes: [{ shape: 'rectangle', from: ['x0', 'y0'], to: [45, 22], width: 'w', height: 'h' }],
+      }),
+    ).result;
+    expect(pinned.freedom).toEqual({ dof: 0 });
+    // get_feature says the same.
+    expect(jsonOf(await call('get_feature', { id: pinned.id })).freedom).toEqual({ dof: 0 });
+    dispose();
+  });
+
+  it('moves a corner with set: the joined line follows, ids and the extrude stay', async () => {
+    const { call, dispose } = await open();
+    const sketch = jsonOf(
+      await call('add_sketch', {
+        plane: 'xy',
+        shapes: [{ shape: 'rectangle', from: [0, 0], to: [40, 20] }],
+      }),
+    ).result;
+    const [bottom, right, top] = sketch.curves as Curve[];
+    const extrude = jsonOf(
+      await call('add_feature', {
+        type: 'extrude',
+        inputs: { profiles: sketch.profiles, distance: '5 mm' },
+      }),
+    );
+    expect(extrude.problems).toEqual([]);
+    const edited = jsonOf(
+      await call('edit_sketch', {
+        id: sketch.id,
+        set: [
+          { curve: bottom?.id, to: [50, 0] },
+          { curve: top?.id, from: [50, 20] },
+        ],
+      }),
+    );
+    expect(edited.problems).toEqual([]);
+    const curves = edited.result.curves as Curve[];
+    expect(curves.map((c) => c.id)).toEqual(sketch.curves.map((c: Curve) => c.id));
+    const byId = new Map(curves.map((c) => [c.id, c]));
+    expect(byId.get(bottom?.id as string)?.to).toEqual([50, 0]);
+    // The right side's ends were joined to the corners: they came along.
+    expect(byId.get(right?.id as string)).toMatchObject({ from: [50, 0], to: [50, 20] });
+    expect(edited.result.unmet).toBeUndefined();
+    expect(edited.result.profiles).toEqual(sketch.profiles);
+    expect(jsonOf(await call('get_bodies'))[0].volume).toBeCloseTo(50 * 20 * 5, 3);
+    dispose();
+  });
+
+  it('lets a dimension take a move back, and says so in unmet', async () => {
+    const { call, dispose } = await open();
+    await call('set_parameters', {
+      parameters: [
+        { name: 'x0', expression: '0 mm' },
+        { name: 'y0', expression: '0 mm' },
+      ],
+    });
+    const sketch = jsonOf(
+      await call('add_sketch', {
+        plane: 'xy',
+        shapes: [
+          {
+            shape: 'rectangle',
+            from: ['x0', 'y0'],
+            to: [40, 20],
+            width: '40 mm',
+            height: '20 mm',
+          },
+        ],
+      }),
+    ).result;
+    expect(sketch.freedom).toEqual({ dof: 0 });
+    const right = (sketch.curves as Curve[])[1];
+    const edited = jsonOf(
+      await call('edit_sketch', {
+        id: sketch.id,
+        set: [{ curve: right?.id, from: [50, 0], to: [50, 20] }],
+      }),
+    );
+    expect(edited.result.unmet).toEqual([0]);
+    const after = (edited.result.curves as Curve[]).find((c) => c.id === right?.id);
+    expect(after).toMatchObject({ from: [40, 0], to: [40, 20] });
+    dispose();
+  });
+
+  it('gives a dimension a new expression, and the body follows', async () => {
+    const { call, dispose } = await open();
+    const sketch = jsonOf(
+      await call('add_sketch', {
+        plane: 'xy',
+        shapes: [{ shape: 'rectangle', from: [0, 0], to: [40, 20], width: '40 mm' }],
+      }),
+    ).result;
+    await call('add_feature', {
+      type: 'extrude',
+      inputs: { profiles: sketch.profiles, distance: '5 mm' },
+    });
+    expect(jsonOf(await call('get_bodies'))[0].volume).toBeCloseTo(40 * 20 * 5, 3);
+    const [width] = jsonOf(await call('get_feature', { id: sketch.id })).dimensions as Dimension[];
+    expect(width).toMatchObject({ expression: '40 mm', value: 40 });
+    const edited = jsonOf(
+      await call('edit_sketch', {
+        id: sketch.id,
+        dimensions: [{ id: width?.id, expression: '55 mm' }],
+      }),
+    );
+    expect(edited.problems).toEqual([]);
+    expect(edited.result.dimensions[0]).toMatchObject({ expression: '55 mm', value: 55 });
+    expect(jsonOf(await call('get_bodies'))[0].volume).toBeCloseTo(55 * 20 * 5, 3);
+    dispose();
+  });
+
+  it('removes a hole, and refuses a dimension another expression uses', async () => {
+    const { call, store, dispose } = await open();
+    const sketch = jsonOf(
+      await call('add_sketch', {
+        plane: 'xy',
+        shapes: [
+          { shape: 'rectangle', from: [0, 0], to: [40, 20], width: '40 mm' },
+          { shape: 'circle', center: [20, 10], diameter: 6 },
+        ],
+      }),
+    ).result;
+    const outer = sketch.regions.find((r: { holes: string[][] }) => r.holes.length === 1);
+    expect(outer).toBeDefined();
+    const circle = (sketch.curves as Curve[]).find((c) => c.type === 'circle');
+    const edited = jsonOf(await call('edit_sketch', { id: sketch.id, remove: [circle?.id] }));
+    expect(edited.result.regions).toHaveLength(1);
+    expect(edited.result.regions[0].holes).toEqual([]);
+    expect(edited.result.curves.map((c: Curve) => c.type)).not.toContain('circle');
+
+    const [width] = edited.result.dimensions as Dimension[];
+    await call('set_parameter', { name: 'twice', expression: `${width?.parameter} * 2` });
+    const before = store.getState().doc;
+    const refused = await call('edit_sketch', { id: sketch.id, remove: [width?.id] });
+    expect(refused.result.isError).toBe(true);
+    expect(textOf(refused)).toContain('twice');
+    expect(store.getState().doc).toBe(before);
+    dispose();
+  });
+
+  it('adds a circle with an expression diameter, measured from the existing origin point', async () => {
+    const { call, store, dispose } = await open();
+    await call('set_parameters', {
+      parameters: [
+        { name: 'x0', expression: '0 mm' },
+        { name: 'hole_d', expression: '4 mm' },
+      ],
+    });
+    const sketch = jsonOf(
+      await call('add_sketch', {
+        plane: 'xy',
+        shapes: [{ shape: 'rectangle', from: ['x0', 0], to: [40, 20] }],
+      }),
+    ).result;
+    const fixedPoints = () => {
+      const data = sketchData(store.getState().doc as never, sketch.id) as {
+        constraints: Record<string, { type: string }>;
+      };
+      return Object.values(data.constraints).filter((c) => c.type === 'fix').length;
+    };
+    expect(fixedPoints()).toBe(1);
+    const dimensionsBefore = jsonOf(await call('get_feature', { id: sketch.id })).dimensions;
+    const edited = jsonOf(
+      await call('edit_sketch', {
+        id: sketch.id,
+        add: [{ shape: 'circle', center: ['x0 + 20 mm', 10], diameter: 'hole_d' }],
+      }),
+    );
+    expect(edited.problems).toEqual([]);
+    const added = (edited.result.curves as Curve[]).filter((c) => c.shape === 0);
+    expect(added.map((c) => c.type)).toEqual(['circle']);
+    expect(added[0]).toMatchObject({ center: [20, 10], radius: 2 });
+    const dims = edited.result.dimensions as Dimension[];
+    expect(dims.length).toBe(dimensionsBefore.length + 2);
+    expect(dims.find((d) => d.expression === 'hole_d')).toMatchObject({
+      value: 4,
+      on: [added[0]?.id],
+    });
+    // The new horizontal coordinate measures from the one origin point the sketch had.
+    expect(fixedPoints()).toBe(1);
+    expect(edited.result.regions[0].holes).toHaveLength(1);
+    dispose();
+  });
+
+  it('is one undo step with all four parts', async () => {
+    const { call, store, dispose } = await open();
+    const sketch = jsonOf(
+      await call('add_sketch', {
+        plane: 'xy',
+        shapes: [
+          { shape: 'rectangle', from: [0, 0], to: [40, 20], width: '40 mm' },
+          { shape: 'circle', center: [10, 10], diameter: 4 },
+        ],
+      }),
+    ).result;
+    const before = sketchData(store.getState().doc as never, sketch.id);
+    const curves = sketch.curves as Curve[];
+    const circle = curves.find((c) => c.type === 'circle');
+    const width = jsonOf(await call('get_feature', { id: sketch.id })).dimensions[0] as Dimension;
+    const edited = jsonOf(
+      await call('edit_sketch', {
+        id: sketch.id,
+        remove: [circle?.id],
+        set: [{ curve: curves[1]?.id, from: [40, 0], to: [40, 30] }],
+        dimensions: [{ id: width.id, expression: '50 mm' }],
+        add: [{ shape: 'circle', center: [30, 10], diameter: 5 }],
+      }),
+    );
+    expect(edited.problems).toEqual([]);
+    expect(edited.done).toBe(`Agent: Edit ${sketch.name}`);
+    expect(sketchData(store.getState().doc as never, sketch.id)).not.toEqual(before);
+    await call('undo');
+    expect(sketchData(store.getState().doc as never, sketch.id)).toEqual(before);
+    dispose();
+  });
+
+  it('lists dimensions with parameter, expression, value and what they measure', async () => {
+    const { call, dispose } = await open();
+    await call('set_parameter', { name: 'wall', expression: '3 mm' });
+    const sketch = jsonOf(
+      await call('add_sketch', {
+        plane: 'xy',
+        shapes: [
+          { shape: 'rectangle', from: [0, 'wall'], to: [40, 20], width: 'wall * 10' },
+          { shape: 'arc', start: [60, 0], end: [80, 0], through: [70, 10], radius: '10 mm' },
+        ],
+      }),
+    ).result;
+    const curves = sketch.curves as Curve[];
+    const dims = jsonOf(await call('get_feature', { id: sketch.id })).dimensions as Dimension[];
+    const width = dims.find((d) => d.expression === 'wall * 10');
+    expect(width).toMatchObject({ value: 30, on: [curves[0]?.id] });
+    expect(width?.parameter).toMatch(/^d\d+$/);
+    // The vertical coordinate: from the origin point (left out) to the first corner.
+    expect(dims.find((d) => d.expression === 'wall')).toMatchObject({
+      value: 3,
+      on: [curves[0]?.id],
+    });
+    const arc = curves.find((c) => c.type === 'arc');
+    expect(dims.find((d) => d.expression === '10 mm')).toMatchObject({ value: 10, on: [arc?.id] });
+    dispose();
+  });
 });
