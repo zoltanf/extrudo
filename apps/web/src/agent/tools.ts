@@ -19,7 +19,7 @@ import {
   inferUnit,
   type PointHandle,
   type RectangleHandle,
-  type SketchBuilder,
+  SketchBuilder,
   type SketchHandle,
   type Vec2,
 } from '@extrudo/api';
@@ -29,6 +29,7 @@ import {
   type AnnotationId,
   addAnnotation,
   addParameter,
+  addToSketch,
   annotationAnchorProblem,
   annotationByNumber,
   annotationEntityPoint,
@@ -40,42 +41,57 @@ import {
   checkNewReferences,
   configurationChanges,
   createDocumentStore,
+  type DimensionId,
+  dimensionRefs,
+  dimensionUnit,
   type ExtrudoDocument,
+  entityPoints,
   evaluateParameters,
   type Feature,
   type FeatureId,
   type FeatureInputs,
   type GeomRef,
   insertFeature,
+  isReservedName,
+  measureDimension,
   moveAnnotation,
   moveFeature,
   moveProblem,
   moveTimelineMarker,
   newId,
   nextAnnotationNumber,
+  nextModelParameterName,
   type Parameter,
   type ParameterId,
+  parameterNames,
   planeFrame,
   readSketch,
   remintFeatures,
   removeAnnotation,
   removeFeature,
+  removeFromSketch,
   removeParameter,
   renameDocument,
   renameFeature,
   renameModelParameter,
+  type SketchData,
+  type SketchEntity,
   type SketchEntityId,
   setFeatureSuppressed,
   setParameterExpressions,
   setParameterGroup,
+  setSketchGeometry,
   sketchEntityRefId,
   storedRefs,
   updateAnnotation,
   updateBody,
   updateFeatureInputs,
   updateParameter,
+  updateSketchDimension,
 } from '@extrudo/core';
 import type { NamedTarget } from '@extrudo/kernel';
+import { emptyAdd } from '@extrudo/sketch/build';
+import { collapses } from '@extrudo/sketch/inference';
 import { profilesRefusal } from '@extrudo/sketch/profiles';
 import {
   type AnnotationRef,
@@ -104,7 +120,13 @@ import {
 } from './change';
 import { type AgentHost, exportedEntries, settled } from './host';
 import { markSeen, noteChanges, revisionOf } from './revision';
-import { type SketchShape, TOOL_SCHEMAS, type ToolInput, type ToolName } from './schemas';
+import {
+  type SketchSet,
+  type SketchShape,
+  TOOL_SCHEMAS,
+  type ToolInput,
+  type ToolName,
+} from './schemas';
 import { SHEET_HANDLERS } from './sheetTools';
 
 /** Commands `run_command` leaves to their own tools. */
@@ -379,12 +401,15 @@ function featureDetail(host: AgentHost, id: string) {
     const sketch = Design.from(doc).feature(feature.id) as SketchHandle;
     const curves = curvesOf(sketch, feature.id);
     const frame = sketchFrame(host, feature.id, sketch.plane);
+    const freedom = freedomOf(host, feature.id);
     return {
       ...base,
       plane: sketch.plane,
       ...(frame && { frame }),
       ...profilesOf(sketch),
       curves,
+      dimensions: dimensionsOf(doc, feature.id, sketch.data),
+      ...(freedom && { freedom }),
     };
   }
   return {
@@ -392,6 +417,92 @@ function featureDetail(host: AgentHost, id: string) {
     inputs: Object.fromEntries(
       Object.entries(feature.inputs).map(([name, input]) => [name, plainInput(input)]),
     ),
+  };
+}
+
+// --- Sketch dimensions and freedom (ADR-0171 slice 3) ------------------------
+
+/** The sketch's fixed point at (0, 0) that coordinate dimensions measure from, if it has one. */
+function sketchOrigin(data: SketchData): SketchEntityId | undefined {
+  const fixed = new Set(
+    Object.values(data.constraints).flatMap((c) => (c.type === 'fix' ? [c.entity] : [])),
+  );
+  const owned = new Set(Object.values(data.entities).flatMap(entityPoints));
+  return Object.entries(data.entities).find(
+    ([id, e]) =>
+      e.type === 'point' &&
+      e.x === 0 &&
+      e.y === 0 &&
+      fixed.has(id as SketchEntityId) &&
+      !owned.has(id as SketchEntityId),
+  )?.[0] as SketchEntityId | undefined;
+}
+
+/** Each point's curve (a curve's own points stand for it). */
+function curveOfPoints(data: SketchData): Map<string, string> {
+  const owner = new Map<string, string>();
+  for (const [id, e] of Object.entries(data.entities)) {
+    for (const p of entityPoints(e)) owner.set(p, id);
+  }
+  return owner;
+}
+
+/**
+ * A sketch's dimensions as `get_feature` and `edit_sketch` answer them: the id, the model
+ * parameter it is (`d3`), its expression, its value (mm or degrees; a driven one's is what
+ * it measures) and the curves it measures (`on`; a point stands for its curve, the origin
+ * point is left out).
+ */
+function dimensionsOf(doc: ExtrudoDocument, feature: FeatureId, data: SketchData) {
+  const evaluation = evaluateParameters(doc);
+  const known = evaluation.dimensions.get(feature);
+  const owner = curveOfPoints(data);
+  const origin = sketchOrigin(data);
+  return Object.entries(data.dimensions).map(([id, d]) => {
+    const result = d.driven
+      ? undefined
+      : (known?.get(id) ?? evaluation.evaluate(d.expr, dimensionUnit(d)));
+    const value = d.driven ? measureDimension(data, d) : result?.ok ? result.value : undefined;
+    const on = [
+      ...new Set(
+        dimensionRefs(d)
+          .filter((ref) => ref !== origin)
+          .map((ref) => owner.get(ref) ?? ref),
+      ),
+    ];
+    return {
+      id,
+      ...(!d.driven && d.paramName !== undefined && { parameter: d.paramName }),
+      expression: d.expr,
+      ...(value !== undefined && { value: round3(value) }),
+      ...(d.driven && { driven: true }),
+      on,
+    };
+  });
+}
+
+/**
+ * What of a sketch can still move, from the shell's solver (ADR-0171 slice 3): the degrees
+ * of freedom left, the curves that are free (a curve whose own status or one of whose
+ * points' is free) and what over-constrains it. Undefined while the solver isn't in.
+ */
+function freedomOf(host: AgentHost, feature: FeatureId) {
+  const solved = host.solveSketch(feature);
+  const found = host.store.getState().doc.features.find((f) => f.id === feature);
+  const data = found && readSketch(found)?.data;
+  if (!solved || !data) return undefined;
+  const { entities } = solved.status;
+  const free = Object.entries(data.entities)
+    .filter(
+      ([id, e]) =>
+        e.type !== 'point' &&
+        (entities[id] === 'free' || entityPoints(e).some((p) => entities[p] === 'free')),
+    )
+    .map(([id]) => id);
+  return {
+    dof: solved.status.dof,
+    ...(free.length > 0 && { free }),
+    ...(solved.status.over.length > 0 && { over: [...solved.status.over] }),
   };
 }
 
@@ -610,9 +721,16 @@ function millimetres(value: string | number): number | undefined {
  * (#103): a coordinate as a horizontal or vertical distance from a fixed point
  * at the sketch origin, added with the first one. Plain numbers stay as drawn.
  */
-function shapeDrawer(k: SketchBuilder, doc: ExtrudoDocument) {
+function shapeDrawer(
+  k: SketchBuilder,
+  doc: ExtrudoDocument,
+  /** The input that holds the shapes, for a refusal's path (`edit_sketch`'s is `add`). */
+  input = 'shapes',
+  /** The sketch's own fixed point at the origin, when it has one (`edit_sketch`). */
+  existingOrigin?: SketchEntityId,
+) {
   const evaluation = evaluateParameters(doc);
-  let origin: PointHandle | undefined;
+  let origin: PointHandle | SketchEntityId | undefined = existingOrigin;
   const length = (value: string | number, path: string): number => {
     const plain = millimetres(value);
     if (plain !== undefined) return plain;
@@ -622,7 +740,7 @@ function shapeDrawer(k: SketchBuilder, doc: ExtrudoDocument) {
   };
   return (shape: SketchShape, index: number): void => {
     // An input's path for a refusal, e.g. shapes.0.from.1.
-    const path = (...parts: (string | number)[]) => ['shapes', index, ...parts].join('.');
+    const path = (...parts: (string | number)[]) => [input, index, ...parts].join('.');
     const kept: { at: Vec2; axis: 0 | 1; expr: string }[] = [];
     /** A point to draw at; `keep` keeps its expressions as dimensions. */
     const at = (p: SketchPoint, name: Name, keep = true): Vec2 => {
@@ -709,9 +827,19 @@ function drawShape(
       }
       return;
     }
-    case 'arc':
-      k.arc(at(shape.start, 'start'), at(shape.end, 'end'), at(shape.through, 'through', false));
+    case 'arc': {
+      const arc = k.arc(
+        at(shape.start, 'start'),
+        at(shape.end, 'end'),
+        at(shape.through, 'through', false),
+      );
+      // Its radius as a dimension (ADR-0171 slice 3), so an arc can be fully dimensioned.
+      if (shape.radius !== undefined) {
+        length(shape.radius, 'radius');
+        k.radius(arc, shape.radius);
+      }
       return;
+    }
     case 'slot': {
       const slot = k.slot(at(shape.from, 'from'), at(shape.to, 'to'), length(shape.width, 'width'));
       if (millimetres(shape.width) === undefined) k.distance(slot.lines, shape.width);
@@ -897,6 +1025,382 @@ const parameterOf = (host: AgentHost, name: string) =>
 
 const nameOf = (host: AgentHost, id: FeatureId) =>
   host.store.getState().doc.features.find((f) => f.id === id)?.name;
+
+// --- Editing a sketch (ADR-0171 slice 3) ---------------------------------------
+
+/**
+ * An input path, `set.0.curve`: built with `join` so the settings inventory doesn't read
+ * it as a preference key.
+ */
+const inputPath = (...parts: (string | number)[]) => parts.join('.');
+
+/**
+ * `record[id]` when `id` is an own key, else undefined: ids from an agent are looked up as own
+ * keys only, so `__proto__` or `constructor` reach nothing but the ordinary refusal.
+ */
+function own<T>(record: Readonly<Record<string, T>>, id: string): T | undefined {
+  return Object.hasOwn(record, id) ? record[id] : undefined;
+}
+
+/** How far (mm) a value `set` asked for may be from the stored one before it is unmet. */
+const SET_TOLERANCE = 1e-4;
+
+/** The stored content of sketch `feature`. */
+function sketchDataOf(host: AgentHost, feature: FeatureId): SketchData {
+  const found = host.store.getState().doc.features.find((f) => f.id === feature);
+  const data = found && readSketch(found)?.data;
+  if (!data) throw new CommandError(`There's no sketch "${feature}".`);
+  return data;
+}
+
+/** The curves projected from the model and their points: they follow the model only. */
+function projectedIds(data: SketchData): Set<string> {
+  const ids = new Set<string>();
+  for (const projection of Object.values(data.projections ?? {})) {
+    for (const id of Object.values(projection.curves)) {
+      const e = id === null ? undefined : data.entities[id];
+      if (!e || id === null) continue;
+      ids.add(id);
+      for (const p of entityPoints(e)) ids.add(p);
+    }
+  }
+  return ids;
+}
+
+/** The keys `set` takes for each curve type; other types can't be set. */
+const SET_KEYS: Partial<Record<string, readonly string[]>> = {
+  line: ['from', 'to'],
+  arc: ['from', 'to', 'center', 'radius'],
+  circle: ['center', 'radius'],
+  ellipse: ['center'],
+};
+const A_TYPE: Record<string, string> = { arc: 'An arc', ellipse: 'An ellipse' };
+const aType = (type: string) => A_TYPE[type] ?? `A ${type}`;
+
+/** `remove`: one `removeFromSketch` of the curves and dimensions named. */
+function removeFromSketchByIds(host: AgentHost, feature: FeatureId, ids: readonly string[]) {
+  const data = sketchDataOf(host, feature);
+  const entities: SketchEntityId[] = [];
+  const dimensions: DimensionId[] = [];
+  for (const [i, id] of ids.entries()) {
+    const e = own(data.entities, id);
+    if (e && e.type !== 'point') entities.push(id as SketchEntityId);
+    else if (own(data.dimensions, id)) dimensions.push(id as DimensionId);
+    else
+      throw new CommandError(
+        `${inputPath('remove', i)}: The sketch has no curve or dimension "${id}".`,
+      );
+  }
+  host.apply([removeFromSketch({ feature, entities, dimensions }) as Command<unknown>]);
+}
+
+/** What one `set` entry asked for, to tell afterwards whether the solve kept it. */
+interface SetAsk {
+  index: number;
+  check: (data: SketchData) => boolean;
+}
+
+/**
+ * `set`: the curves' points moved where asked (with every point joined to one through
+ * `coincident` constraints), solved once with the shell's solver, then stored with one
+ * `setSketchGeometry`: the settle rule solves no geometry-only move, so this part solves
+ * itself. A point held by a `fix` constraint or by the model (a projection) doesn't move,
+ * nor does anything joined to it. Returns what each entry asked for.
+ */
+function setSketchCurves(
+  host: AgentHost,
+  feature: FeatureId,
+  name: string,
+  entries: readonly SketchSet[],
+): SetAsk[] {
+  const data = sketchDataOf(host, feature);
+  const projected = projectedIds(data);
+  const fixed = new Set<string>(projected);
+  for (const c of Object.values(data.constraints)) if (c.type === 'fix') fixed.add(c.entity);
+  // Points joined through coincident constraints, transitively.
+  const joined = new Map<string, Set<string>>();
+  const groupOf = (id: string) => {
+    let group = joined.get(id);
+    if (!group) {
+      group = new Set([id]);
+      joined.set(id, group);
+    }
+    return group;
+  };
+  for (const c of Object.values(data.constraints)) {
+    if (c.type !== 'coincident') continue;
+    const a = groupOf(c.a);
+    const b = groupOf(c.b);
+    if (a === b) continue;
+    for (const id of b) {
+      a.add(id);
+      joined.set(id, a);
+    }
+  }
+  const pointAt = (id: string) => {
+    const p = data.entities[id as SketchEntityId];
+    return p?.type === 'point' ? p : undefined;
+  };
+  const points = new Map<string, { x: number; y: number }>();
+  const radii: Record<string, number> = {};
+  const now = (id: string) => points.get(id) ?? pointAt(id);
+  const move = (id: string, x: number, y: number) => {
+    const group = groupOf(id);
+    if ([...group].some((p) => fixed.has(p))) return;
+    for (const p of group) points.set(p, { x, y });
+  };
+  const asks: SetAsk[] = [];
+  const near = (a: number, b: number) => Math.abs(a - b) <= SET_TOLERANCE;
+  const pointIs =
+    (id: string, [x, y]: readonly [number, number]) =>
+    (d: SketchData) => {
+      const p = d.entities[id as SketchEntityId];
+      return p?.type === 'point' && near(p.x, x) && near(p.y, y);
+    };
+  for (const [i, entry] of entries.entries()) {
+    const e = own(data.entities, entry.curve);
+    if (!e || e.type === 'point') {
+      throw new CommandError(
+        `${inputPath('set', i, 'curve')}: The sketch has no curve "${entry.curve}".`,
+      );
+    }
+    if (projected.has(entry.curve)) {
+      throw new CommandError(
+        `${inputPath('set', i, 'curve')}: ${entry.curve} is projected from the model and follows it.`,
+      );
+    }
+    const allowed = SET_KEYS[e.type];
+    if (!allowed) {
+      throw new CommandError(
+        `${inputPath('set', i, 'curve')}: ${aType(e.type)} can't be set: remove it and add it again.`,
+      );
+    }
+    const given = (['from', 'to', 'center', 'radius'] as const).filter(
+      (key) => entry[key] !== undefined,
+    );
+    for (const key of given) {
+      if (!allowed.includes(key)) {
+        throw new CommandError(`${inputPath('set', i, key)}: ${aType(e.type)} has no ${key}.`);
+      }
+    }
+    if (given.length === 0) {
+      throw new CommandError(`${inputPath('set', i)}: Give ${allowed.join(', ')}.`);
+    }
+    const checks: ((d: SketchData) => boolean)[] = [];
+    const { from, to, center, radius } = entry;
+    switch (e.type) {
+      case 'line':
+        if (from) move(e.start, from[0], from[1]);
+        if (to) move(e.end, to[0], to[1]);
+        if (from) checks.push(pointIs(e.start, from));
+        if (to) checks.push(pointIs(e.end, to));
+        break;
+      case 'circle':
+        if (center) move(e.center, center[0], center[1]);
+        if (radius !== undefined) radii[entry.curve] = radius;
+        if (center) checks.push(pointIs(e.center, center));
+        if (radius !== undefined) {
+          checks.push((d) => {
+            const c = own(d.entities, entry.curve);
+            return c?.type === 'circle' && near(c.radius, radius);
+          });
+        }
+        break;
+      case 'ellipse': {
+        if (!center) break;
+        // The whole ellipse goes along: its major and minor points with its centre.
+        const old = now(e.center);
+        if (!old) break;
+        const [dx, dy] = [center[0] - old.x, center[1] - old.y];
+        for (const id of [e.major, e.minor]) {
+          const p = now(id);
+          if (p) move(id, p.x + dx, p.y + dy);
+        }
+        move(e.center, center[0], center[1]);
+        checks.push(pointIs(e.center, center));
+        break;
+      }
+      case 'arc': {
+        const old = now(e.center);
+        const start = now(e.start);
+        const end = now(e.end);
+        if (!old || !start || !end) break;
+        const c = center ?? [old.x, old.y];
+        // An end not given goes along with the centre, along its ray when the radius changes.
+        const end2 = (p: { x: number; y: number }): [number, number] => {
+          const r = radius ?? Math.hypot(p.x - old.x, p.y - old.y);
+          const a = Math.atan2(p.y - old.y, p.x - old.x);
+          return [c[0] + r * Math.cos(a), c[1] + r * Math.sin(a)];
+        };
+        const s2 = from ?? end2(start);
+        const e2 = to ?? end2(end);
+        if (center) move(e.center, c[0], c[1]);
+        move(e.start, s2[0], s2[1]);
+        move(e.end, e2[0], e2[1]);
+        if (center) checks.push(pointIs(e.center, center));
+        if (from) checks.push(pointIs(e.start, from));
+        if (to) checks.push(pointIs(e.end, to));
+        if (radius !== undefined) {
+          checks.push((d) => {
+            const at = (id: string) => {
+              const p = d.entities[id as SketchEntityId];
+              return p?.type === 'point' ? p : undefined;
+            };
+            const [m, s1] = [at(e.center), at(e.start)];
+            return !!m && !!s1 && near(Math.hypot(s1.x - m.x, s1.y - m.y), radius);
+          });
+        }
+        break;
+      }
+    }
+    asks.push({ index: i, check: (d) => checks.every((check) => check(d)) });
+  }
+  // The sketch with the moves, solved: what it can keep of them, it keeps.
+  const entities = { ...data.entities } as Record<string, SketchEntity>;
+  for (const [id, p] of points) {
+    const e = entities[id];
+    if (e?.type === 'point') entities[id] = { ...e, x: p.x, y: p.y };
+  }
+  for (const [id, r] of Object.entries(radii)) {
+    const e = entities[id];
+    if (e?.type === 'circle') entities[id] = { ...e, radius: r };
+  }
+  const moved = { ...data, entities } as SketchData;
+  const solved = host.solveSketch(feature, moved);
+  // Moves are never stored unsolved.
+  if (!solved) throw new CommandError("The sketch solver isn't ready: try again.");
+  const solution = { points: solved.points, radii: solved.radii };
+  // A solve that fails, or keeps its equations by shrinking a curve to nothing, takes none.
+  const fails = !solved.ok || collapses(moved, solution);
+  if (fails && host.solveSketch(feature)?.ok) {
+    throw new CommandError(
+      `${name} can't take those moves: its constraints and dimensions don't solve with them.`,
+    );
+  }
+  // A sketch that didn't solve before either takes the moves as given.
+  const keep = fails ? { points: {}, radii: {} } : solution;
+  const store: { points: Record<string, { x: number; y: number }>; radii: Record<string, number> } =
+    { points: {}, radii: {} };
+  for (const [id, e] of Object.entries(entities)) {
+    const was = data.entities[id as SketchEntityId];
+    if (e.type === 'point' && was?.type === 'point') {
+      const p = keep.points[id] ?? { x: e.x, y: e.y };
+      if (p.x !== was.x || p.y !== was.y) store.points[id] = { x: p.x, y: p.y };
+    } else if (e.type === 'circle' && was?.type === 'circle') {
+      const r = keep.radii[id] ?? e.radius;
+      if (r !== was.radius) store.radii[id] = r;
+    }
+  }
+  if (Object.keys(store.points).length > 0 || Object.keys(store.radii).length > 0) {
+    host.apply([
+      setSketchGeometry({
+        feature,
+        points: store.points as Record<SketchEntityId, { x: number; y: number }>,
+        radii: store.radii as Record<SketchEntityId, number>,
+      }) as Command<unknown>,
+    ]);
+  }
+  return asks;
+}
+
+/** `dimensions`: each expression checked as `add_sketch` checks one, then one apply. */
+function setSketchDimensions(
+  host: AgentHost,
+  feature: FeatureId,
+  entries: readonly { id: string; expression: string | number }[],
+) {
+  const data = sketchDataOf(host, feature);
+  const evaluation = evaluateParameters(host.store.getState().doc);
+  const commands = entries.map(({ id, expression }, i) => {
+    const d = own(data.dimensions, id);
+    if (!d)
+      throw new CommandError(
+        `${inputPath('dimensions', i, 'id')}: The sketch has no dimension "${id}".`,
+      );
+    if (d.driven) {
+      throw new CommandError(
+        `${inputPath('dimensions', i, 'id')}: ${id} is a reference dimension: it measures the sketch.`,
+      );
+    }
+    const expr = String(expression);
+    const result = evaluation.evaluate(expr, dimensionUnit(d));
+    if (!result.ok) {
+      throw new ApiError(result.error.message, { path: inputPath('dimensions', i, 'expression') });
+    }
+    return updateSketchDimension({
+      feature,
+      id: id as DimensionId,
+      changes: { expr },
+    }) as Command<unknown>;
+  });
+  if (commands.length > 0) host.apply(commands);
+}
+
+/**
+ * `add`: the shapes drawn as `add_sketch` draws them, into the existing sketch with one
+ * `addToSketch` (new driving dimensions named `d<n>` as the API names them). Answers the
+ * curves each shape drew.
+ */
+function addToSketchShapes(
+  host: AgentHost,
+  feature: FeatureId,
+  shapes: readonly SketchShape[],
+): string[][] {
+  const { doc } = host.store.getState();
+  const handle = Design.from(doc).feature(feature) as SketchHandle;
+  const existing = sketchDataOf(host, feature);
+  const edit = emptyAdd();
+  const k = new SketchBuilder(handle, edit, {
+    newId: () => newId<SketchEntityId>(),
+    construction: () => false,
+  });
+  // What a dimension reads to tell a line from a circle: the sketch with what is drawn.
+  handle.collect(() => ({
+    ...existing,
+    entities: { ...existing.entities, ...edit.entities },
+    constraints: { ...existing.constraints, ...edit.constraints },
+    dimensions: { ...existing.dimensions, ...edit.dimensions },
+  }));
+  const shapeCurves: string[][] = [];
+  try {
+    const drawOne = shapeDrawer(k, doc, 'add', sketchOrigin(existing));
+    for (const [index, shape] of shapes.entries()) {
+      const before = new Set(Object.keys(k.data.entities));
+      drawOne(shape, index);
+      shapeCurves.push(
+        Object.entries(k.data.entities)
+          .filter(([curve, entity]) => !before.has(curve) && entity.type !== 'point')
+          .map(([curve]) => curve),
+      );
+    }
+  } finally {
+    handle.collect(undefined);
+  }
+  // New driving dimensions take the next free model parameter names, as the API's do.
+  const taken = parameterNames(doc);
+  let next = Number(nextModelParameterName(doc).slice(1));
+  const free = () => {
+    let name = `d${next++}`;
+    while (taken.has(name) || isReservedName(name)) name = `d${next++}`;
+    taken.add(name);
+    return name;
+  };
+  const dimensions = Object.fromEntries(
+    Object.entries(edit.dimensions).map(([id, d]) => [
+      id,
+      d.driven || d.paramName !== undefined ? d : { ...d, paramName: free() },
+    ]),
+  ) as typeof edit.dimensions;
+  host.apply([
+    addToSketch({
+      feature,
+      entities: edit.entities,
+      constraints: edit.constraints,
+      dimensions,
+    }) as Command<unknown>,
+  ]);
+  return shapeCurves;
+}
 
 // --- The tools -----------------------------------------------------------------
 
@@ -1278,7 +1782,53 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
         const { id } = summary as { id: FeatureId };
         const sketch = Design.from(h.store.getState().doc).feature(id) as SketchHandle;
         const frame = sketchFrame(h, id, sketch.plane);
-        return { ...(summary as object), ...(frame && { frame }) };
+        const freedom = freedomOf(h, id);
+        return { ...(summary as object), ...(frame && { frame }), ...(freedom && { freedom }) };
+      },
+    );
+  },
+  edit_sketch: ({ id, remove, set, dimensions, add }, ctx, host) => {
+    const h = need(host);
+    const { doc } = h.store.getState();
+    const feature = doc.features.find((f) => f.id === id || f.name === id);
+    if (!feature) return failure(`There is no feature "${id}".`);
+    if (feature.type !== 'sketch') {
+      return failure(`${feature.name} isn't a sketch: edit_feature changes it.`);
+    }
+    if (![remove, set, dimensions, add].some((part) => part && part.length > 0)) {
+      return failure('Give remove, set, dimensions or add.');
+    }
+    if (h.openSketch?.()?.id === feature.id) {
+      return failure(`${feature.name} is open in the app: finish the sketch there first.`);
+    }
+    const fid = feature.id;
+    return change(
+      ctx,
+      h,
+      `Edit ${feature.name}`,
+      () => {
+        // Each part reads the document the part before left.
+        if (remove?.length) removeFromSketchByIds(h, fid, remove);
+        const asks = set?.length ? setSketchCurves(h, fid, feature.name, set) : [];
+        if (dimensions?.length) setSketchDimensions(h, fid, dimensions);
+        const shapeCurves = add?.length ? addToSketchShapes(h, fid, add) : undefined;
+        const now = h.store.getState().doc;
+        const sketch = Design.from(now).feature(fid) as SketchHandle;
+        const unmet = asks.filter((ask) => !ask.check(sketch.data)).map((ask) => ask.index);
+        return {
+          id: fid,
+          name: feature.name,
+          curves: curvesOf(sketch, fid, shapeCurves),
+          dimensions: dimensionsOf(now, fid, sketch.data),
+          ...profilesOf(sketch, shapeCurves),
+          ...(unmet.length > 0 && { unmet }),
+        };
+      },
+      (summary) => {
+        // Freedom, read once the step is stored; unmet stays last.
+        const { unmet, ...rest } = summary as { unmet?: number[] };
+        const freedom = freedomOf(h, fid);
+        return { ...rest, ...(freedom && { freedom }), ...(unmet && { unmet }) };
       },
     );
   },
@@ -1309,7 +1859,7 @@ const HANDLERS: { [T in ToolName]: Handler<T> } = {
     const feature = doc.features.find((f) => f.id === id);
     if (!feature) return failure(`There is no feature "${id}".`);
     if (feature.type === 'sketch') {
-      return failure("A sketch's shapes can't be edited here: change its dimensions' parameters.");
+      return failure('Use edit_sketch to change a sketch.');
     }
     return change(ctx, h, `Edit ${feature.name}`, () => {
       // The feature's own schema checks the merged inputs on a scratch copy.

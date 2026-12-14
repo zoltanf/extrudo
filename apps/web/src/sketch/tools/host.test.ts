@@ -262,6 +262,45 @@ describe('line tool through the host', () => {
     expect(t.host.state.getState().tool).toBeUndefined();
   });
 
+  it('solves for the agent tools only while no sketch is open (ADR-0171 slice 3)', async () => {
+    let solves = 0;
+    const fake = {
+      check: () => ({
+        accepted: true,
+        ok: true,
+        dof: 0,
+        conflicting: [],
+        redundant: [],
+        partlyRedundant: [],
+      }),
+      solve: () => {
+        solves += 1;
+        return {
+          ok: true,
+          dof: 0,
+          conflicting: [],
+          redundant: [],
+          partlyRedundant: [],
+          free: [],
+          components: [],
+          skipped: [],
+          solution: { points: {}, radii: {} },
+        };
+      },
+      endDrag: () => {},
+      dispose: () => {},
+    };
+    const t = await setup({ solver: fake });
+    expect(t.session.getState().mode).toBe('sketch');
+    solves = 0;
+    // The open sketch's solver is left alone: a solve would end the person's drag.
+    expect(t.host.solveSketch(t.id)).toBeUndefined();
+    expect(solves).toBe(0);
+    finishSketch(t);
+    expect(t.host.solveSketch(t.id)?.ok).toBe(true);
+    expect(solves).toBe(1);
+  });
+
   it('only starts in sketch mode', async () => {
     const t = await setup();
     finishSketch(t);

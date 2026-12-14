@@ -4,7 +4,9 @@ Each example is the exact tool calls, in order, one JSON object per call:
 `{ "tool": …, "args": … }`. Where a call needs an id an earlier call answered,
 the text says `<Name id>`: the id of the feature named `Name` (from that
 call's answer or `get_design`). `<Name profiles>` is the `profiles` list
-`add_sketch` answered for the sketch named `Name`.
+`add_sketch` answered for the sketch named `Name`. `<Name curve 4>` and
+`<Name dimension 0>` are the ids of the fifth curve and the first dimension
+`get_feature` lists for the sketch named `Name`.
 
 After every change, read the answer's `problems` (it should be empty); at the
 end, `get_bodies` and `screenshot` confirm the result.
@@ -99,6 +101,43 @@ renamed, and every expression and feature input that used it follows.
 
 Timeline: Plate, Hole, Post, Round. Asking `remove_parameter` for `width` now
 is refused, naming the features that use it.
+
+## A sketch changed after it was drawn
+
+A plate outline with a hole, drawn quickly with plain numbers, then made
+wider, the hole moved, and the hole pinned to parameters.
+
+```json
+{ "tool": "new_design", "args": { "name": "Plate with a hole" } }
+{ "tool": "add_sketch", "args": { "plane": "xy", "name": "Outline", "shapes": [{ "shape": "rectangle", "from": [0, 0], "to": [40, 20], "width": "40 mm" }, { "shape": "circle", "center": [10, 10], "diameter": "4 mm" }] } }
+```
+
+The answer's `freedom` has `dof: 5`, and `free` lists all five curves: the
+width and the hole's size follow their dimensions, but the rectangle's place
+and height and the hole's centre are plain numbers. `get_feature` lists the
+curves (the rectangle's four lines, then the circle) and the two dimensions:
+`40 mm` on the bottom line, `4 mm` on the circle.
+
+```json
+{ "tool": "get_feature", "args": { "id": "<Outline id>" } }
+```
+
+Wider, and the hole moved towards the new end. Both keep their ids, so an
+extrude of this sketch keeps its profile:
+
+```json
+{ "tool": "edit_sketch", "args": { "id": "<Outline id>", "dimensions": [{ "id": "<Outline dimension 0>", "expression": "55 mm" }] } }
+{ "tool": "edit_sketch", "args": { "id": "<Outline id>", "set": [{ "curve": "<Outline curve 4>", "center": [45, 10] }] } }
+```
+
+The hole should follow a parameter: redraw it with expressions, in one step.
+Its centre is then dimensioned from the sketch origin, and the circle leaves
+`free`.
+
+```json
+{ "tool": "set_parameters", "args": { "parameters": [{ "name": "hole_x", "expression": "45 mm" }, { "name": "hole_y", "expression": "10 mm" }, { "name": "hole_d", "expression": "4 mm" }] } }
+{ "tool": "edit_sketch", "args": { "id": "<Outline id>", "remove": ["<Outline curve 4>"], "add": [{ "shape": "circle", "center": ["hole_x", "hole_y"], "diameter": "hole_d" }] } }
+```
 
 ## A parametric bracket
 

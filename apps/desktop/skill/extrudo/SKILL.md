@@ -33,7 +33,7 @@ parameter names: `'40 mm'`, `'width / 2'`, `'2 * wall + 0.4 mm'`.
    and re-pointing the features (every expression follows the new name),
    `remove_parameter` for one nothing uses (a used one is refused and the
    answer names its users).
-3. **Make one change per call.** `add_sketch`, `add_feature`, `edit_feature`,
+3. **Make one change per call.** `add_sketch`, `edit_sketch`, `add_feature`, `edit_feature`,
    `set_parameter(s)`, `suppress`, `rename`, `remove`, `move_feature`. Each
    answers `problems`: the features whose status is `error` or `warning`
    after the recompute, and the design's `revision` (see below).
@@ -54,7 +54,7 @@ parameter names: `'40 mm'`, `'width / 2'`, `'2 * wall + 0.4 mm'`.
    names them and the hidden ones: pass `bodies` (hidden ones included) to
    check those.
 6. **Fix, don't pile on.** A feature in `error` makes everything after it
-   suspect. Fix it (`edit_feature`, or `undo`) before adding more.
+   suspect. Fix it (`edit_feature`, `edit_sketch`, or `undo`) before adding more.
 
 ## Features
 
@@ -102,6 +102,36 @@ reason, when it would come before one it builds on), and `move_marker`
 (`after` or `before` a feature) rolls the model back to see an earlier state
 or forward again: put it back at the end (`after` the last feature) when you
 are done, or the person finds the model half drawn.
+
+## Changing a sketch
+
+`edit_sketch` changes a sketch that is already there, in one undo step, and
+keeps its curves' ids, so the profiles and the features built on them stay.
+Read the ids first: `get_feature` on the sketch lists its `curves` (id, type,
+`from`, `to`, `center`, `radius`) and its `dimensions` (id, `parameter`,
+`expression`, `value`, and `on`, the curves it measures). Then give any of:
+
+- `remove`: curve and dimension ids. A curve takes its constraints and
+  dimensions with it. A dimension whose parameter another expression uses is
+  refused, and the answer names the users.
+- `set`: `{ "curve": "<id>", "to": [x, y] }` moves a curve (`from`, `to`,
+  `center`, `radius`, plain mm). The curves joined to it follow, then the
+  sketch is solved: a move a dimension doesn't allow comes back, and `unmet`
+  lists it.
+- `dimensions`: `{ "id": "<id>", "expression": "55 mm" }`. This is how you
+  change a size drawn with a plain value (`"40 mm"`), which no parameter
+  reaches. A dimension's `parameter` (`d3`) is a name other expressions may
+  use; `rename_parameter` gives it a better one.
+- `add`: shapes as `add_sketch` takes them.
+
+They run in that order. **Read `freedom`** in the answers of `add_sketch`,
+`edit_sketch` and `get_feature`: `dof` is how many ways the sketch can still
+move, `free` lists the curves that can, `over` what conflicts. `dof: 0` means
+every size and position follows its dimensions. Plain numbers leave curves
+free: they stay where they were drawn and don't follow a parameter. To pin a
+shape, redraw it with expressions: `remove` it and `add` it again with
+parameter names in its points and sizes, in one `edit_sketch`. An arc takes a
+`radius` expression for that. `edit_feature` doesn't change sketches.
 
 ## When the person changes the design too
 

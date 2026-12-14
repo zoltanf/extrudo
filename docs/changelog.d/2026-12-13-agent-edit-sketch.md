@@ -1,0 +1,1 @@
+- 2026-12-13 · **Agents can edit a sketch**: `edit_sketch` removes, moves, re-dimensions and adds shapes in an existing sketch in one undo step, keeping curve ids, and sketch answers say what is still free (`freedom`) and list the dimensions.

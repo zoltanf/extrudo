@@ -40,6 +40,8 @@ export function fakeHost(
       }
     },
     ready: async () => {},
+    // No solver: tests that need a solve set their own.
+    solveSketch: () => undefined,
     bodies: async () => [
       {
         id: 'b1',

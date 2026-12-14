@@ -1818,8 +1818,9 @@ end to end, faster than in established desktop CAD.
     vertices and bodies), `get_topology` (a body's faces and edges by name, with plane normals,
     cylinder radii and axes), and fillet and chamfer failures that name their edges in `problems`
     (ADR-0171's slice 2 amendment). A free point as a target is left out.
-  - [ ] S3 Sketch editing: add, remove and replace shapes and change a dimension in an existing
-    sketch with curve ids kept, and the sketch's remaining degrees of freedom in the answers.
+  - [x] S3 Sketch editing: add, remove and replace shapes and change a dimension in an existing
+    sketch with curve ids kept, and the sketch's remaining degrees of freedom in the answers
+    (`edit_sketch`, `freedom`, `get_feature`'s `dimensions`, an arc's `radius`).
   - Later (not ticked): comparing a body against a reference mesh.
 
 ## Phase 7 — Later (lowest priority, after everything else)

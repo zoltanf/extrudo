@@ -1,4 +1,5 @@
 import { FEATURE_TYPES } from '@extrudo/api';
+import { readSketch } from '@extrudo/core';
 import { describe, expect, it } from 'vitest';
 import type { AgentReply } from '../platform/agent';
 import { TOOL_NAMES, TOOL_SCHEMAS, type ToolName } from './schemas';
@@ -80,14 +81,40 @@ describe('the shipped skill (ADR-0087 §7)', () => {
     for (const call of calls(file('references/examples.md'))) {
       const host = ctx.current();
       const doc = host?.store.getState().doc;
-      // `<Name id>`: the id of the feature named Name, as the example says.
+      const named = (name: string) => {
+        const found = doc?.features.find((f) => f.name === name);
+        if (!found) throw new Error(`No feature named ${name} for ${JSON.stringify(call)}`);
+        return found;
+      };
+      // `<Name id>`: the id of the feature named Name, as the example says; `<Name curve n>`
+      // and `<Name dimension n>`: the n-th curve or dimension get_feature lists for a sketch.
       const args = JSON.parse(
-        JSON.stringify(call.args).replace(/<([^<>]+) id>/g, (_, name: string) => {
-          const found = doc?.features.find((f) => f.name === name);
-          if (!found) throw new Error(`No feature named ${name} for ${JSON.stringify(call)}`);
-          return found.id;
-        }),
+        JSON.stringify(call.args)
+          .replace(/<([^<>]+) id>/g, (_, name: string) => named(name).id)
+          .replace(/<([^<>]+) (curve|dimension) (\d+)>/g, (_, name: string, kind, n) => {
+            const data = readSketch(named(name))?.data;
+            const ids = !data
+              ? []
+              : kind === 'curve'
+                ? Object.entries(data.entities)
+                    .filter(([, e]) => e.type !== 'point')
+                    .map(([id]) => id)
+                : Object.keys(data.dimensions);
+            const id = ids[Number(n)];
+            if (!id) throw new Error(`${name} has no ${kind} ${n} for ${JSON.stringify(call)}`);
+            return id;
+          }),
       );
+      // No solver here: one that keeps every move, so edit_sketch's set runs (it never
+      // stores unsolved moves).
+      if (host) {
+        host.solveSketch = () => ({
+          ok: true,
+          points: {},
+          radii: {},
+          status: { dof: 0, entities: {}, over: [] },
+        });
+      }
       const reply = await runTool(call.tool, args, ctx);
       expect(reply.result.isError, `${call.tool}: ${textOf(reply)}`).toBeUndefined();
     }
